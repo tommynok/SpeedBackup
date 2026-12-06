@@ -743,6 +743,83 @@ fn cgfb_select_for_pid(pid: i32, emit_log: bool) -> CgFreezeBackend {
     CgFreezeBackend::None
 }
 
+#[cfg(target_os = "android")]
+extern "C" {
+    fn __system_property_get(name: *const c_char, value: *mut c_char) -> c_int;
+}
+
+fn prop_is_enabled(name: &str) -> bool {
+    #[cfg(target_os = "android")]
+    {
+        let Ok(cname) = CString::new(name) else {
+            return false;
+        };
+        let mut buf = [0u8; 92];
+        let n = unsafe { __system_property_get(cname.as_ptr(), buf.as_mut_ptr() as *mut c_char) };
+        if n <= 0 {
+            return false;
+        }
+        let len = (n as usize).min(buf.len());
+        let val = String::from_utf8_lossy(&buf[..len]);
+        let trimmed = val.trim();
+        !trimmed.is_empty()
+            && !matches!(
+                trimmed,
+                "0" | "false" | "False" | "FALSE" | "off" | "OFF" | "disabled"
+            )
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = name;
+        false
+    }
+}
+
+fn path_exists_c(path: &str) -> bool {
+    let Ok(cpath) = CString::new(path) else {
+        return false;
+    };
+    unsafe { access(cpath.as_ptr(), 0) == 0 }
+}
+
+/// Detects active OEM tombstones and kernel/Xposed freezers (Millet/HyperOS,
+/// Hans/ColorOS, Vivo Freezer, Samsung Freecess, ReKernel, NoActive) for
+/// preflight diagnostics and premature-thaw attribution.
+fn detect_external_freezers() -> (String, bool) {
+    let mut found: Vec<&'static str> = Vec::new();
+    let has_rekernel = path_exists_c("/proc/rekernel")
+        || path_exists_c("/sys/module/rekernel")
+        || path_exists_c("/sys/kernel/rekernel");
+    if has_rekernel {
+        found.push("rekernel");
+    }
+    if path_exists_c("/data/system/noactive") {
+        found.push("noactive");
+    }
+    if prop_is_enabled("sys.millet.monitor")
+        || prop_is_enabled("persist.sys.millet.handshake")
+        || prop_is_enabled("persist.sys.gz.enable")
+    {
+        found.push("millet");
+    }
+    if prop_is_enabled("sys.hans.enable") || prop_is_enabled("persist.sys.hans.enable") {
+        found.push("hans");
+    }
+    if prop_is_enabled("persist.vivo.freezer.enable") || prop_is_enabled("sys.vivo.freezer.enable")
+    {
+        found.push("vivo_freezer");
+    }
+    if prop_is_enabled("sys.config.freecess_model") || prop_is_enabled("persist.sys.freecess") {
+        found.push("freecess");
+    }
+    let summary = if found.is_empty() {
+        "none".to_string()
+    } else {
+        found.join(",")
+    };
+    (summary, has_rekernel)
+}
+
 /// Faithful port of cmd_backend_probe(): a one-shot, non-cached snapshot of
 /// every backend-relevant fact, independent of the cgfb_ensure_global()
 /// cache (which is why it recomputes preferred via cgfb_detect_global()
@@ -767,10 +844,12 @@ fn cmd_backend_probe() -> i32 {
     }
     let ck_c = CString::new("/sys/fs/cgroup/cgroup.kill").unwrap();
     let cgroup_kill_root = unsafe { access(ck_c.as_ptr(), W_OK) } == 0;
+    let (ext_freezers, has_rekernel) = detect_external_freezers();
     println!(
-        "CGFREEZER_BACKEND_PROBE ok=true preferred={} preferredReason={} v2Root={} v2ControllersReadable={} controllers={} v1Freezer={} v1Mount={} binderDevice={} binderPath={} cgroupKillRoot={} cgroupKillFastpath=exact-package-only elapsedMs={}",
+        "CGFREEZER_BACKEND_PROBE ok=true preferred={} preferredReason={} v2Root={} v2ControllersReadable={} controllers={} v1Freezer={} v1Mount={} binderDevice={} binderPath={} cgroupKillRoot={} cgroupKillFastpath=exact-package-only externalFreezers={} rekernel={} elapsedMs={}",
         preferred.name(), shell_sanitize(&preferred_reason), v2_root, v2_controllers, shell_sanitize(&controllers),
         v1_ok, shell_sanitize(if v1_ok { &v1_mount } else { "-" }), binder_ok, shell_sanitize(binder_dev), cgroup_kill_root,
+        shell_sanitize(&ext_freezers), has_rekernel,
         monotonic_ms(&st)
     );
     0
@@ -1397,6 +1476,22 @@ fn cmd_thaw_path_internal(
     if have_pid && path.contains("cgroup.procs") {
         return cmd_thaw_pid_v1(pid, path, target, timeout_ms);
     }
+    let before_freeze = normalize_freeze(&read_file_c(path, 64).unwrap_or_default());
+    let before_frozen = parse_events_value(
+        &read_file_c(&events_path_for_freeze(Path::new(path)).to_string_lossy(), 256).unwrap_or_default(),
+        "frozen",
+    );
+    let external_thaw_detected =
+        target == '0' && (before_freeze == '0' || before_frozen == '0');
+    let external_thaw_suffix = if external_thaw_detected {
+        let (ext_freezers, _) = detect_external_freezers();
+        format!(
+            " externalThawDetected=true externalFreezers={}",
+            shell_sanitize(&ext_freezers)
+        )
+    } else {
+        " externalThawDetected=false".to_string()
+    };
     let value = format!("{}\n", target);
     if let Err(e) = write_file_c(path, &value) {
         if target=='0' { let _=cgroup_lease::begin_release(pid,path); }
@@ -1428,11 +1523,11 @@ fn cmd_thaw_path_internal(
         if result.is_err() { ok=false; }
     }
     println!(
-        "CGFREEZER_THAW_DONE ok={} pid={} path={} target={} readback={} eventOk={} frozen={} waitMs={} cgroupOk={} binderAttempted={} binderSkipped={} reason={}{} binderRestoreOk={} elapsedMs={}",
+        "CGFREEZER_THAW_DONE ok={} pid={} path={} target={} readback={} eventOk={} frozen={} waitMs={} cgroupOk={} binderAttempted={} binderSkipped={} reason={}{} binderRestoreOk={}{} elapsedMs={}",
         ok, if have_pid { pid } else { -1 }, shell_sanitize(path), target, rb, event_ok, last_frozen, wait_elapsed, cgroup_ok,
         binder_attempted, if binder_skipped_originally_frozen { "originally_frozen" } else { "false" },
         if !cgroup_ok { "verify_failed" } else if !binder_ok { "binder_thaw_failed" } else if parent_frozen { "leaf_released_parent_frozen" } else { "ok" }, binder_fields("thaw", &binder_thaw),
-        binder_ok, monotonic_ms(&st)
+        binder_ok, external_thaw_suffix, monotonic_ms(&st)
     );
     if ok {
         0
@@ -4694,7 +4789,8 @@ fn handle_parent(line: &str, stats: &DaemonStats, socket: &str) -> Option<(bool,
         "BACKEND_PROBE" => {
             let (p, r) = preferred_backend();
             let probe_ms = G_FREEZE_BACKEND_PROBE_MS.with(|c| *c.borrow());
-            Some((false, format!("CGFREEZER_BACKEND_PROBE ok=true preferred={} preferredReason={} v1Mount={} cache=true elapsedMs={}\n", p, r, v1_mount_hint(), probe_ms)))
+            let (ext_freezers, has_rekernel) = detect_external_freezers();
+            Some((false, format!("CGFREEZER_BACKEND_PROBE ok=true preferred={} preferredReason={} v1Mount={} externalFreezers={} rekernel={} cache=true elapsedMs={}\n", p, r, v1_mount_hint(), shell_sanitize(&ext_freezers), has_rekernel, probe_ms)))
         }
         "EXIT" | "STOP" => Some((true, format!("CGFREEZER_DAEMON_EXIT ok=true pid={} protocol={} parentDirect=true activeChildren={}\n", std::process::id(), PROTOCOL, stats.active_children()))),
         _ => None,

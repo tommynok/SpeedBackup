@@ -215,7 +215,7 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
 
         }
         desktopOrigin=WorkGuardService.valid(consoleUrl)&&intent.getBooleanExtra("desktopOrigin",false);
-        session=next;death=nextDeath;linked=true;sessionReady=false;modelReady=false;navigationId=null;
+        session=next; InstalledIcons.attach(next); death=nextDeath;linked=true;sessionReady=false;modelReady=false;navigationId=null;
         endpoint=new Binder(){
             @Override protected boolean onTransact(int code,Parcel data,Parcel reply,int flags)throws RemoteException {
                 if(Binder.getCallingUid()!=0)return false;
@@ -225,7 +225,7 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
                     if(reply==null||session!=next||closing)return false;
                     android.content.pm.ApplicationInfo app=data.readInt()==1?android.content.pm.ApplicationInfo.CREATOR.createFromParcel(data):null;
                     byte[] png=null;
-                    if(app!=null)png=applicationIcon(app);
+                    if(app!=null)png=InstalledIcons.fromInfo(next,getApplicationContext(),app);
                     if(session!=next||closing)png=null;
                     reply.writeNoException();reply.writeByteArray(png);return true;
                 }
@@ -252,24 +252,6 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
             }
         };
         showTransition(()->{loadDocument(url);notifySession(1);});
-    }
-    private byte[] applicationIcon(android.content.pm.ApplicationInfo app){
-        android.graphics.Bitmap bitmap=null;
-        try{
-            // ApplicationInfo comes from root's exact target-user query. Never fall back
-            // to the foreground user's package lookup for a missing profile package.
-            android.graphics.drawable.Drawable icon=getApplicationContext().getPackageManager().getApplicationIcon(app);
-            if(icon==null)return null;
-            for(int size:new int[]{128,64}){
-                bitmap=android.graphics.Bitmap.createBitmap(size,size,android.graphics.Bitmap.Config.ARGB_8888);
-                icon.setBounds(0,0,size,size);icon.draw(new android.graphics.Canvas(bitmap));
-                java.io.ByteArrayOutputStream bytes=new java.io.ByteArrayOutputStream();
-                if(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,bytes)&&bytes.size()<=32768)return bytes.toByteArray();
-                bitmap.recycle();bitmap=null;
-            }
-        }catch(Throwable e){android.util.Log.w("SpeedBackupIcons","APK icon unavailable: "+e.getClass().getSimpleName());}
-        finally{if(bitmap!=null)bitmap.recycle();}
-        return null;
     }
     private boolean resumePending;
     private static boolean isResumeIntent(Intent intent){
@@ -366,5 +348,5 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
     @Override protected void onPause(){activityResumed=false;if(controller!=null)controller.lifecycle(false);super.onPause();}
     private void close(){close("client-close");}
     private void close(String reason){if(closing)return;android.util.Log.w("SpeedBackupNative","Process: io.github.yawasau.speedbackup.webview close="+reason+" navigation="+(navigationId!=null)+" resumed="+activityResumed);closing=true;finishAndRemoveTask();}
-    @Override protected void onDestroy(){closing=true;++documentGeneration;if(controller!=null)controller.close();pendingModel.set(null);modelWorker.shutdownNow();main.removeCallbacksAndMessages(null);notifySession(2);if(session!=null&&linked)try{session.unlinkToDeath(death,0);}catch(Exception ignored){}super.onDestroy();}
+    @Override protected void onDestroy(){InstalledIcons.detach(session);closing=true;++documentGeneration;if(controller!=null)controller.close();pendingModel.set(null);modelWorker.shutdownNow();main.removeCallbacksAndMessages(null);notifySession(2);if(session!=null&&linked)try{session.unlinkToDeath(death,0);}catch(Exception ignored){}super.onDestroy();}
 }

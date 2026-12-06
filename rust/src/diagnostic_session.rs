@@ -56,6 +56,197 @@ fn property(key:&str)->String{
 fn output(program:&str,args:&[&str])->String{
     match Command::new(program).args(args).output(){Ok(o)=>{let _=io::stderr().write_all(&o.stderr);String::from_utf8_lossy(&o.stdout).trim_end_matches('\n').to_owned()},Err(e)=>{eprintln!("{program}: {e}");String::new()}}
 }
+fn prop_nonempty(key: &str) -> Option<String> {
+    let v = property(key);
+    let t = v.trim();
+    if t.is_empty() { None } else { Some(t.to_owned()) }
+}
+
+fn prop_enabled(key: &str) -> bool {
+    prop_nonempty(key).is_some_and(|v| {
+        !matches!(
+            v.as_str(),
+            "0" | "false" | "False" | "FALSE" | "off" | "OFF" | "disabled"
+        )
+    })
+}
+
+fn format_oneui_version(raw: &str) -> String {
+    if let Ok(code) = raw.parse::<u32>() {
+        if code >= 10000 {
+            let major = code / 10000;
+            let minor = (code % 10000) / 100;
+            let patch = code % 100;
+            return if patch > 0 {
+                format!("One UI {major}.{minor}.{patch}")
+            } else {
+                format!("One UI {major}.{minor}")
+            };
+        }
+    }
+    format!("One UI {raw}")
+}
+
+fn any_path_exists(paths: &[&str]) -> bool {
+    paths.iter().any(|p| Path::new(p).exists())
+}
+
+/// Identifies the active Android ROM/OS using real OEM framework presence
+/// (matching NoActive's approach) plus custom-ROM properties, so AOSP ROMs
+/// running on OEM vendor partitions (e.g. leftover `ro.miui.ui.version.name=V816`)
+/// are never misclassified as stock HyperOS/MIUI/ColorOS.
+pub fn detect_rom() -> String {
+    // 1. Custom AOSP ROMs (checked first so vendor-partition OEM props never shadow them)
+    if let Some(v) = prop_nonempty("ro.uwu.build.version")
+        .or_else(|| prop_nonempty("ro.uwu.release"))
+        .or_else(|| prop_nonempty("ro.uwu.display.version"))
+    {
+        return format!("UwU {v} (AOSP)");
+    }
+    for (prop, label) in [
+        ("ro.crdroid.version", "crDroid"),
+        ("ro.evolution.version", "Evolution X"),
+        ("ro.rising.version", "RisingOS"),
+        ("ro.yaap.version", "YAAP"),
+        ("ro.axion.version", "AxionAOSP"),
+        ("ro.infinity.version", "Infinity X"),
+        ("ro.derpfest.version", "DerpFest"),
+        ("ro.pixelexperience.version", "Pixel Experience"),
+        ("ro.aospa.version", "Paranoid Android"),
+        ("ro.voltage.version", "VoltageOS"),
+        ("ro.matrixx.version", "Project Matrixx"),
+        ("ro.lineage.version", "LineageOS"),
+    ] {
+        if let Some(v) = prop_nonempty(prop) {
+            return format!("{label} {v} (AOSP)");
+        }
+    }
+
+    // 2. Xiaomi HyperOS / MIUI (require real HyperOS prop or MIUI framework jar/service)
+    let has_miui_fw = any_path_exists(&[
+        "/system/framework/miui-services.jar",
+        "/system_ext/framework/miui-services.jar",
+        "/product/framework/miui-services.jar",
+        "/system_ext/framework/miui-framework.jar",
+    ]) || prop_enabled("sys.millet.monitor")
+        || prop_enabled("persist.sys.gz.enable");
+    if let Some(v) = prop_nonempty("ro.mi.os.version.name") {
+        let clean = v.strip_prefix("OS").unwrap_or(&v);
+        return format!("HyperOS {clean}");
+    }
+    if has_miui_fw {
+        if let Some(v) = prop_nonempty("ro.mi.os.version.incremental") {
+            return format!("HyperOS {v}");
+        }
+        if let Some(v) = prop_nonempty("ro.miui.ui.version.name") {
+            if v.starts_with("V816") || prop_nonempty("ro.mi.os.version.code").is_some() {
+                return format!("HyperOS ({v})");
+            }
+            return format!("MIUI {v}");
+        }
+        return "HyperOS / MIUI".to_owned();
+    }
+
+    // 3. Oplus: ColorOS / OxygenOS / Realme UI
+    let has_oplus_fw = any_path_exists(&[
+        "/system/framework/oplus-services.jar",
+        "/system_ext/framework/oplus-services.jar",
+        "/system/framework/oplus-framework.jar",
+        "/system_ext/framework/oplus-framework.jar",
+    ]) || prop_enabled("sys.hans.enable")
+        || prop_enabled("persist.sys.hans.enable");
+    if has_oplus_fw {
+        if let Some(v) = prop_nonempty("ro.build.version.oplusrom.display")
+            .or_else(|| prop_nonempty("ro.build.version.oplusrom"))
+            .or_else(|| prop_nonempty("ro.build.version.opporom"))
+        {
+            if prop_nonempty("ro.oplus.is_oxygen").as_deref() == Some("true")
+                || prop_nonempty("ro.build.version.ota").is_some_and(|s| s.contains("Oxygen"))
+            {
+                return format!("OxygenOS {v}");
+            }
+            if let Some(rv) = prop_nonempty("ro.build.version.realmeui") {
+                return format!("Realme UI {rv}");
+            }
+            let clean = v.strip_prefix("ColorOS").map(str::trim).unwrap_or(&v);
+            return if clean.is_empty() {
+                "ColorOS".to_owned()
+            } else {
+                format!("ColorOS {clean}")
+            };
+        }
+        return "ColorOS".to_owned();
+    }
+
+    // 4. Vivo OriginOS / FuntouchOS
+    let has_vivo_fw = any_path_exists(&[
+        "/system/framework/vivo-services.jar",
+        "/system/framework/vivo-framework.jar",
+    ]) || prop_enabled("persist.vivo.freezer.enable")
+        || prop_enabled("sys.vivo.freezer.enable");
+    if has_vivo_fw {
+        if let Some(v) = prop_nonempty("ro.vivo.os.build.display.id") {
+            return v;
+        }
+        if let Some(name) = prop_nonempty("ro.vivo.os.name") {
+            return match prop_nonempty("ro.vivo.os.version") {
+                Some(ver) => format!("{name} {ver}"),
+                None => name,
+            };
+        }
+        return "OriginOS / FuntouchOS".to_owned();
+    }
+
+    // 5. Samsung One UI
+    if let Some(v) = prop_nonempty("ro.build.version.oneui") {
+        return format_oneui_version(&v);
+    }
+    if prop_enabled("sys.config.freecess_model") || prop_enabled("persist.sys.freecess") {
+        return "One UI".to_owned();
+    }
+
+    // 6. Meizu Flyme
+    if let Some(v) = prop_nonempty("ro.build.flyme.version")
+        .or_else(|| prop_nonempty("ro.flyme.version.id"))
+    {
+        return if v.to_ascii_lowercase().contains("flyme") {
+            v
+        } else {
+            format!("Flyme {v}")
+        };
+    }
+
+    // 7. Huawei HarmonyOS / EMUI & Honor MagicOS
+    if let Some(v) = prop_nonempty("hw_sc.build.platform.version") {
+        return format!("HarmonyOS {v}");
+    }
+    if let Some(v) = prop_nonempty("ro.build.version.magic") {
+        return if v.to_ascii_lowercase().contains("magic") {
+            v
+        } else {
+            format!("MagicOS {v}")
+        };
+    }
+    if let Some(v) = prop_nonempty("ro.build.version.emui") {
+        return if v.to_ascii_lowercase().contains("emui") {
+            v
+        } else {
+            format!("EMUI {v}")
+        };
+    }
+
+    // 8. Nothing OS / Pixel / Generic AOSP
+    if let Some(v) = prop_nonempty("ro.nothing.version") {
+        return format!("Nothing OS {v}");
+    }
+    if prop_nonempty("ro.product.manufacturer")
+        .is_some_and(|m| m.eq_ignore_ascii_case("google"))
+    {
+        return "Pixel (AOSP)".to_owned();
+    }
+    "Android (AOSP)".to_owned()
+}
+
 pub fn init_command(args:&[String])->i32{
     if args.len()!=8{return 2;}
     // Keep date/id's platform-specific formatting (including supplementary groups and context).
@@ -63,6 +254,7 @@ pub fn init_command(args:&[String])->i32{
     println!("pid={} shell_dollar_pid={}\nscript={}\nentry_script={}\nentry_mode={}\ntimelineMode=builtin-print\nprintMode={}\ntools_path={}\nshell={}",args[0],args[1],args[2],args[3],args[4],args[5],args[6],args[7]);
     println!("user={}",output("id",&[]));
     println!("android={} sdk={}",property("ro.build.version.release"),property("ro.build.version.sdk"));
+    println!("rom={}",detect_rom());
     println!("device={} {}",property("ro.product.manufacturer"),property("ro.product.model"));0
 }
 fn strip_ansi(text:&str)->String{

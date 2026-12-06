@@ -1,5 +1,5 @@
 //! Read-only estimates from the selected inventory; never open archive contents.
-use std::{collections::BTreeMap,fs,io,path::Path};
+use std::{collections::{BTreeMap,BTreeSet},fs,io,path::Path};
 fn err()->io::Error{io::Error::other("invalid restore summary inventory")}
 fn read(path:&Path)->io::Result<String>{
     let meta=fs::symlink_metadata(path)?;
@@ -32,6 +32,9 @@ fn selected(line:&str,remote:bool)->Option<(String,String,bool)>{
     Some((super::restore_catalog::safe_name(&name,pkg),pkg.into(),no_data))
 }
 fn compute(a:&[String])->io::Result<Total>{
+    compute_inventory(a,None,&mut BTreeSet::new())
+}
+fn compute_inventory(a:&[String], measured:Option<&BTreeMap<String,u128>>, missing:&mut BTreeSet<String>)->io::Result<Total>{
     // root, selected, local/remote, remote files, size TSV, remote prefix,
     // single directory 0/1, installed-package list or -, skip installed data 0/1
     let guarded=a.len()==13;
@@ -57,8 +60,8 @@ fn compute(a:&[String])->io::Result<Total>{
         let Some((name,pkg,mut no_data))=selected(line,remote) else{continue;};total.apps+=1;
         if guarded { total.remaining.push(total.required); }
         let folder=if a[6]=="1"{root.to_path_buf()}else{root.join(&name)};
-        if !fs::symlink_metadata(&folder).is_ok_and(|m|m.is_dir()){if guarded { return Err(err()); } total.unknown+=1;continue;}
-        if remote && files.is_none() { if guarded { return Err(err()); } total.unknown+=1; continue; }
+        if !fs::symlink_metadata(&folder).is_ok_and(|m|m.is_dir()){if guarded { return Err(io::Error::other(format!("selected folder {name:?} is missing from restore metadata"))); } total.unknown+=1;continue;}
+        if remote && files.is_none() { if guarded { return Err(io::Error::other("remote file inventory unavailable for the selected root")); } total.unknown+=1; continue; }
         // Remote sizes come from the inventory. Only a full, name-only row
         // needs package metadata for the MT Manager and installed-app rules.
         let doc:Option<serde_json::Value>=if guarded || !remote || (pkg.is_empty() && !no_data) {
@@ -76,7 +79,7 @@ fn compute(a:&[String])->io::Result<Total>{
                 if entry(&file).is_some(){let ty=child.file_type()?;rows.push((file,if ty.is_file(){Some(child.metadata()?.len() as u128)}else{None}));}
             }rows
         };
-        if guarded && payloads.is_empty() && remote { return Err(io::Error::other("missing remote payload inventory")); }
+        if guarded && payloads.is_empty() && remote { return Err(io::Error::other(format!("missing remote payload inventory for {name:?}"))); }
         for (file,stored) in payloads{
             let kind=entry(&file).ok_or_else(err)?;
             if no_data&&!matches!(kind,"apk"|"raw-apk"){continue;}
@@ -97,7 +100,33 @@ fn compute(a:&[String])->io::Result<Total>{
                     } else { d.get(kind) });
                     item.and_then(|v| expanded_size(v,kind=="apk"))
                         .or_else(|| if file.ends_with(".tar") {stored} else {None})
-                }.ok_or_else(err)?;
+                        .or_else(||{
+                            let known=measured?;
+                            let key=format!("{name}/{file}");
+                            let request=match kind {
+                                "apk" if file=="apk.tar.zst" && ["Size","apk_size","archive_input_bytes"].iter().all(|k|item.is_some_and(|v|v.get(*k).is_none())) => key.clone(),
+                                "data"|"media" if file==format!("{kind}.tar.zst") && item.is_none() => {
+                                    let obj=doc.as_ref()?.as_object()?;
+                                    let mut identities=obj.values().filter_map(|v|v.get("PackageName"));
+                                    if identities.next()?.as_str()!=Some(package) || identities.next().is_some()
+                                        || !package.contains('.') || !package.as_bytes().first()?.is_ascii_alphabetic()
+                                        || !package.split('.').all(|p|!p.is_empty() && p.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_')) { return None; }
+                                    format!("{key}\t{package}")
+                                },
+                                _=>return None,
+                            };
+                            if let Some(n)=known.get(&key){return Some(*n);}
+                            missing.insert(request);
+                            // A pending measurement prevents capacity() from checking space or publishing rows.
+                            Some(0)
+                        })
+                }.ok_or_else(|| {
+                    let reason=if kind=="raw-apk" { "missing stored length" }
+                        else if doc.is_none() { "missing or invalid app_details.json" }
+                        else if kind=="apk" { "expected one matching PackageName and numeric archive_input_bytes, apk_size or Size" }
+                        else { "expected payload entry with numeric archive_input_bytes or Size" };
+                    io::Error::other(format!("{name:?}/{file:?}: {reason}"))
+                })?;
                 total.required=total.required.checked_add(expanded).ok_or_else(err)?;
             }
             total.add(bytes)?;
@@ -106,8 +135,10 @@ fn compute(a:&[String])->io::Result<Total>{
     Ok(total)
 }
 fn expanded_size(item:&serde_json::Value,apk:bool)->Option<u128>{
-    ["archive_input_bytes",if apk {"apk_size"} else {"Size"}].iter()
-        .filter_map(|key| number(item.get(*key)?)).max()
+    let reported=item.get("Size").and_then(number);
+    let input=item.get("archive_input_bytes").and_then(number);
+    let apk_bytes=if apk {item.get("apk_size").and_then(number)} else {None};
+    [reported,input,apk_bytes].into_iter().flatten().max()
 }
 
 pub(super) fn available(path:&Path)->io::Result<u128>{
@@ -134,9 +165,22 @@ fn media_destination(source:&str,user:&str)->io::Result<std::path::PathBuf>{
     Ok(match tail {Some(t)=>Path::new("/data/media").join(user).join(t.trim_start_matches('/')),None=>path.into()})
 }
 
-fn capacity(args:&[String])->io::Result<()>{
+fn capacity(args:&[String])->io::Result<i32>{
     use std::os::unix::fs::MetadataExt;
-    let t=compute(args)?;
+    let mut measured=BTreeMap::new();
+    if let Some(path)=args.get(13){
+        for row in read(Path::new(path))?.lines(){
+            let (key,n)=row.split_once('\t').ok_or_else(err)?;
+            let n=super::payload_stats::uint(n)?;
+            if n==0 || measured.insert(key.to_owned(),n).is_some(){return Err(err());}
+        }
+    }
+    let mut missing=BTreeSet::new();
+    let t=compute_inventory(&args[..13],args.get(13).map(|_|&measured),&mut missing)?;
+    if !missing.is_empty(){
+        for key in missing {println!("{key}");}
+        return Ok(4);
+    }
     let data=Path::new(&args[9]);
     let device=fs::metadata(data)?.dev();
     let mut volumes=BTreeMap::from([(device,(data.to_path_buf(),t.required))]);
@@ -144,22 +188,23 @@ fn capacity(args:&[String])->io::Result<()>{
         if args[11].is_empty() || !args[11].bytes().all(|b|b.is_ascii_digit()){return Err(err());}
         let doc:serde_json::Value=serde_json::from_str(&read(&Path::new(&args[0]).join("Media/app_details.json"))?)?;
         for file in read(Path::new(&args[10]))?.lines().map(str::trim).filter(|l|!l.is_empty()&&!l.starts_with(['#','＃'])) {
-            let key=super::restore_item::archive_stem(file).ok_or_else(err)?;
-            if file.contains('/') { return Err(err()); }
-            let item=doc.get(key).ok_or_else(err)?;
-            let destination=media_destination(item["path"].as_str().ok_or_else(err)?,&args[11])?;
+            let problem=|reason:&str|io::Error::other(format!("Media/{file:?}: {reason}"));
+            let key=super::restore_item::archive_stem(file).ok_or_else(||problem("invalid archive extension"))?;
+            if file.contains('/') { return Err(problem("expected a filename")); }
+            let item=doc.get(key).ok_or_else(||problem("missing key in Media/app_details.json"))?;
+            let destination=media_destination(item["path"].as_str().ok_or_else(||problem("missing path field"))?,&args[11]).map_err(|_|problem("invalid destination path"))?;
             let mut target=destination.as_path();
             let dev=loop {match fs::metadata(target) {
                 Ok(m)=>break m.dev(),Err(e) if e.kind()==io::ErrorKind::NotFound=>target=target.parent().ok_or_else(err)?,
                 Err(e)=>return Err(e)
             }};
             let (_,sum)=volumes.entry(dev).or_insert((target.to_owned(),0));
-            *sum=sum.checked_add(expanded_size(item,false).ok_or_else(err)?).ok_or_else(err)?;
+            *sum=sum.checked_add(expanded_size(item,false).ok_or_else(||problem("missing numeric archive_input_bytes or Size"))?).ok_or_else(err)?;
         }
     }
     for (path,need) in volumes.values(){
         let free=available(path)?;
-        if *need>free {println!("BLOCKED {need} {free}");return Ok(());}
+        if *need>free {println!("BLOCKED {need} {free}");return Ok(0);}
     }
     // Media runs after every app. Its same-volume requirement must remain
     // reserved until the final app completes.
@@ -168,19 +213,25 @@ fn capacity(args:&[String])->io::Result<()>{
     for before in t.remaining {use std::fmt::Write; writeln!(rows,"{}",total-before).unwrap();}
     fs::write(&args[12],rows)?;
     println!("RESTORE_SUMMARY_1 {} {} {} {}",t.apps,t.archives,t.bytes,t.unknown);
-    Ok(())
+    Ok(0)
 }
 
 pub fn command(args:&[String])->i32{
-    if args.len()==13 {
+    if matches!(args.len(),13|14) {
         return match capacity(args) {
-            Ok(())=>0,Err(e)=>{eprintln!("restore capacity unavailable: {e}");3}
+            Ok(rc)=>rc,Err(e)=>{eprintln!("restore capacity unavailable: {e}");3}
         };
     }
     match compute(args){Ok(t)=>{println!("RESTORE_SUMMARY_1 {} {} {} {}",t.apps,t.archives,t.bytes,t.unknown);0},Err(e)=>{eprintln!("RESTORE_SUMMARY unavailable={e}");3}}
 }
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn legacy_apk_capacity_size(){
+        assert_eq!(expanded_size(&serde_json::json!({"Size":"4096"}),true),Some(4096));
+        assert_eq!(expanded_size(&serde_json::json!({"Size":4096,"archive_input_bytes":"8192","apk_size":2048}),true),Some(8192));
+        assert_eq!(expanded_size(&serde_json::json!({"Size":"4 KB","apk_version":"12"}),true),None);
+        assert_eq!(expanded_size(&serde_json::json!({"apk_size":8192}),false),None);
+    }
     #[test]fn markers_and_unknown(){
         assert_eq!(selected(" !play !照片！ a.b note",false),Some(("照片".into(),"a.b".into(),true)));
         assert!(selected("＃disabled a.b",false).is_none());
@@ -220,6 +271,22 @@ pub fn command(args:&[String])->i32{
         fs::write(root.join("selection"),"!App\n").unwrap();
         a[4]="-".into();let t=compute(&a).unwrap();assert_eq!((t.bytes,t.unknown),(0,1));
         a[3]="-".into();assert_eq!(compute(&a).unwrap().unknown,1);
+        // Legacy compressed APK: obtain an exact observation before publishing any capacity rows.
+        a[3]=root.join("files").to_str().unwrap().into();
+        a.extend(["/data".into(),"-".into(),"0".into(),root.join("remaining").to_str().unwrap().into()]);
+        fs::write(root.join("App/app_details.json"),r#"{"App":{"PackageName":"a.b","apk_version":"1"}}"#).unwrap();
+        let mut missing=BTreeSet::new();
+        let mut measured=BTreeMap::new();
+        compute_inventory(&a,Some(&measured),&mut missing).unwrap();
+        assert_eq!(missing,BTreeSet::from(["App/apk.tar.zst".to_owned()]));
+        measured.insert("App/apk.tar.zst".into(),8192);
+        missing.clear();
+        assert_eq!(compute_inventory(&a,Some(&measured),&mut missing).unwrap().required,8192);
+        assert!(missing.is_empty());
+        fs::write(root.join("App/app_details.json"),r#"{"App":{"PackageName":"a.b","Size":"4096"}}"#).unwrap();
+        assert_eq!(compute_inventory(&a,Some(&BTreeMap::new()),&mut missing).unwrap().required,4096);
+        fs::write(root.join("App/app_details.json"),r#"{"App":{"PackageName":"a.b","Size":"bad"}}"#).unwrap();
+        assert!(compute_inventory(&a,Some(&measured),&mut missing).unwrap_err().to_string().contains("apk.tar.zst"));
         fs::remove_dir_all(root).unwrap();
     }
 }

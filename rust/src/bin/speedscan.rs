@@ -1,5 +1,7 @@
 #[path = "../daemon_health.rs"]
 pub(crate) mod daemon_health;
+#[path = "../schedule.rs"]
+mod schedule;
 #[path = "../remote_probe.rs"]
 mod remote_probe;
 #[path = "../tcp_scan.rs"]
@@ -10549,6 +10551,7 @@ pub(crate) fn run() {
         }
         Some("conf") => runtime_conf::command(&args[2..]),
         Some("remote-health") => remote_health::command(&args[2..]),
+        Some("schedule") => schedule::command(&args[2..]),
         Some("remote-probe") => remote_probe::command(&args[2..]),
         Some("smb-scan") => tcp_scan::command(&args[2..]),
         Some("remote-control") => remote_control::command(&args[2..]),
@@ -10562,7 +10565,7 @@ pub(crate) fn run() {
         Some("check-stream-size") if args.len() == 3 => {
             match (args[2].parse::<u64>(), std::io::copy(&mut std::io::stdin().lock(), &mut std::io::stdout().lock())) {
                 (Ok(expected), Ok(actual)) if expected == actual => 0,
-                (Ok(_), Ok(_)) => 75,
+                (Ok(expected), Ok(actual)) => { eprintln!("stream length mismatch: expected={expected} actual={actual}"); 75 },
                 _ => 1,
             }
         },
@@ -10765,7 +10768,8 @@ pub(crate) fn run() {
             cmd_appdetails_bundle_manifest(&args)
         }
         Some("appdetails-seed-index") if args.len() >= 5 => cmd_appdetails_seed_index(&args),
-        Some("tar-source-manifest") if args.len() == 4 => tar_source::capture_command(&args[2], &args[3]),
+        Some("tar-source-manifest") if args.len() == 4 => tar_source::capture_command(&args[2], &args[3], false),
+        Some("tar-source-gated") if args.len() == 4 => tar_source::capture_command(&args[2], &args[3], true),
         Some("restore-source-verify") if args.len() == 7 => {
             tar_source::verify_command(&args[2], &args[3], &args[4], &args[5], &args[6])
         }

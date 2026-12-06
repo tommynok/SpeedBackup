@@ -184,22 +184,38 @@ final class TimelineDatabase {
         }
         return hex(d.digest());
     }
+    // Selective imports copy history rows only. Some GMS versions omit the derived
+    // sync-range cache altogether. Ignore only its known DDL in portable comparisons.
+    private static boolean portableSyncCache(String type,String name,String table,String sql) {
+        if (!"geller_sync_status".equals(table)) return false;
+        if ("index".equals(type) && "table_name_min_id_max_id_index".equals(name))
+            return "CREATE UNIQUE INDEX table_name_min_id_max_id_index ON geller_sync_status (table_name, table_filter, min_id, max_id)".equals(sql);
+        String columns="(_id INTEGER PRIMARY KEY,timestamp INTEGER NOT NULL DEFAULT CURRENT_TIMESTAMP,table_name TEXT,table_filter TEXT NOT NULL DEFAULT '',min_id INTEGER,max_id INTEGER,row_count INTEGER,max_timestamp_millis INTEGER)";
+        return "table".equals(type) && table.equals(name) && (sql.equals("CREATE TABLE geller_sync_status"+columns)
+                || sql.equals("CREATE TABLE \"geller_sync_status\""+columns));
+    }
+    private static boolean hasSyncCache(SQLiteDatabase db,String schema) {
+        return number(db,"SELECT count(*) FROM "+schema+".sqlite_master WHERE type='table' AND name='geller_sync_status'") == 1;
+    }
     static String schema(File file) throws Exception {
         return schema(file,false);
     }
     static String schema(File file,boolean portableOdlh) throws Exception {
         StringBuilder b=new StringBuilder();
         try(SQLiteDatabase d=open(file,RO); Cursor c=d.rawQuery("SELECT type,name,tbl_name,coalesce(sql,'') FROM sqlite_master ORDER BY type,name",null)) {
-            while(c.moveToNext()) for(int i=0;i<4;i++) {
-                String s=c.getString(i);
-                if(portableOdlh && i==3 && "table".equals(c.getString(0))
-                        && Arrays.asList("semantic_segment_table","edited_segment_table").contains(c.getString(1))) {
-                    String quoted="CREATE TABLE \""+c.getString(1)+"\"";
-                    if(s.startsWith(quoted+"("))s="CREATE TABLE "+c.getString(1)+s.substring(quoted.length());
+            while(c.moveToNext()) {
+                if(portableOdlh && portableSyncCache(c.getString(0),c.getString(1),c.getString(2),c.getString(3))) continue;
+                for(int i=0;i<4;i++) {
+                    String s=c.getString(i);
+                    if(portableOdlh && i==3 && "table".equals(c.getString(0))
+                            && Arrays.asList("semantic_segment_table","edited_segment_table").contains(c.getString(1))) {
+                        String quoted="CREATE TABLE \""+c.getString(1)+"\"";
+                        if(s.startsWith(quoted+"("))s="CREATE TABLE "+c.getString(1)+s.substring(quoted.length());
+                    }
+                    if(portableOdlh && i==3 && "table".equals(c.getString(0)) && "semantic_segment_table".equals(c.getString(1)))
+                        s=s.replaceAll("database_id INTEGER NOT NULL DEFAULT -?[0-9]+", "database_id INTEGER NOT NULL DEFAULT DEVICE_LOCAL_ID");
+                    b.append(s.length()).append(':').append(s);
                 }
-                if(portableOdlh && i==3 && "table".equals(c.getString(0)) && "semantic_segment_table".equals(c.getString(1)))
-                    s=s.replaceAll("database_id INTEGER NOT NULL DEFAULT -?[0-9]+", "database_id INTEGER NOT NULL DEFAULT DEVICE_LOCAL_ID");
-                b.append(s.length()).append(':').append(s);
             }
         }
         return digest(b.toString().getBytes(StandardCharsets.UTF_8));
@@ -237,7 +253,7 @@ final class TimelineDatabase {
                     for(String table:name.equals("odlh.db")?new String[]{"semantic_segment_table","edited_segment_table"}:new String[]{"aux_semantic_segment_table"})
                         db.execSQL("DELETE FROM "+table+" WHERE obfuscated_gaia_id IS NOT ?",new Object[]{gaia});
                     // Shared sync ranges no longer describe this filtered subset; GMS rebuilds them.
-                    if(name.equals("odlh.db"))db.execSQL("DELETE FROM geller_sync_status");
+                    if(name.equals("odlh.db") && hasSyncCache(db,"main"))db.execSQL("DELETE FROM geller_sync_status");
                     db.setTransactionSuccessful();
                 }finally{db.endTransaction();}
                 db.execSQL("VACUUM");
@@ -486,11 +502,17 @@ final class TimelineDatabase {
                     restoreAccountRows(d,"odlh","edited_segment_table",importGaia,1);
                     restoreAccountRows(d,"aux","aux_semantic_segment_table",importGaia,2);
                     // Shared sync ranges must be rebuilt after replacing a subset; keep global metadata.
-                    d.execSQL("DELETE FROM odlh.geller_sync_status");
+                    if(hasSyncCache(d,"odlh"))d.execSQL("DELETE FROM odlh.geller_sync_status");
                     equalTable(d,"odlh","prior_odlh","geller_metadata");
                 } else {
                     // Rollback/recovery must restore the entire captured state, including every account.
-                    for(String table:ODLH) { d.execSQL("DELETE FROM odlh."+table); d.execSQL("INSERT INTO odlh."+table+" SELECT * FROM saved_odlh."+table); equalTable(d,"odlh","saved_odlh",table); }
+                    for(String table:ODLH) {
+                        if(table.equals("geller_sync_status")) {
+                            boolean present=hasSyncCache(d,"odlh");
+                            require(present==hasSyncCache(d,"saved_odlh"),"rollback_sync_cache_schema_mismatch");
+                            if(!present)continue;
+                        }
+                        d.execSQL("DELETE FROM odlh."+table); d.execSQL("INSERT INTO odlh."+table+" SELECT * FROM saved_odlh."+table); equalTable(d,"odlh","saved_odlh",table); }
                     for(String table:AUX) { d.execSQL("DELETE FROM aux."+table); d.execSQL("INSERT INTO aux."+table+" SELECT * FROM saved_aux."+table); equalTable(d,"aux","saved_aux",table); }
                 }
                 for(String table:Arrays.asList("android_metadata","geller_file_table","geller_database_info_table")) equalTable(d,"main",prior,table);

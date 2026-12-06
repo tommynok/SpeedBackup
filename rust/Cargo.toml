@@ -1,6 +1,6 @@
 [package]
 name = "speedbackup-native-rs"
-version = "1439.0.0"
+version = "1466.0.0"
 edition = "2021"
 autobins = false
 license = "GPL-3.0-only"

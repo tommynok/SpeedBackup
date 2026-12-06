@@ -1045,9 +1045,15 @@ fn serve_menu(args:&[String])->io::Result<i32> {
     let (tx,rx)=std::sync::mpsc::sync_channel(8);
     let request_wake=RequestWake::new()?;
     let mut preparation_wake=menu.preparing.then(||speedbackup_native_rs::event_condition::PathWake::new(&[&parent.join("state")]));
+    let due=Path::new(speedbackup_native_rs::host_path!("/.speedbackup/schedule-due"));
+    let mut schedule_wake=idle_owner.map(|_|speedbackup_native_rs::event_condition::PathWake::new(&[due]));
     let mut preparation_state=None;
     let active=std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     loop {
+        if let Some(wake)=schedule_wake.as_mut(){
+            wake.drain();
+            if due.exists() && web_console::detached_menu(){return Ok(130);}
+        }
         if let (Some(uid),Some(path))=(idle_owner,owner_dir.as_ref()) {
             if Instant::now()>=next_owner_check {
                 next_owner_check=Instant::now()+Duration::from_secs(2);
@@ -1095,7 +1101,7 @@ fn serve_menu(args:&[String])->io::Result<i32> {
             },
             Err(e) if e.kind()==io::ErrorKind::WouldBlock=>{},Err(e)=>return Err(e),
         }
-        let (mut stream,req)=match rx.try_recv(){Ok(v)=>v,Err(std::sync::mpsc::TryRecvError::Empty)=>{request_wake.wait_with(&listener,preparation_wake.as_ref().and_then(|w|w.fd()))?;continue;},Err(_)=>return Err(err("menu request channel closed"))};
+        let (mut stream,req)=match rx.try_recv(){Ok(v)=>v,Err(std::sync::mpsc::TryRecvError::Empty)=>{request_wake.wait_with(&listener,preparation_wake.as_ref().or(schedule_wake.as_ref()).and_then(|w|w.fd()))?;continue;},Err(_)=>return Err(err("menu request channel closed"))};
         let mut req=match req{Ok(r)=>r,Err(_)=>{let _=respond(&mut stream,"400 Bad Request","text/plain","請求格式錯誤");continue;}};
         if req.headers.get("host")!=Some(&host) || req.headers.get("origin").is_some_and(|o|o!=&origin) || (req.path.starts_with("/api/") && req.headers.get("sec-fetch-site").is_some_and(|s|!matches!(s.as_str(),"same-origin"|"none"))) {
             let _=respond(&mut stream,"403 Forbidden","text/plain","來源不符");continue;
@@ -1365,7 +1371,33 @@ fn serve_menu(args:&[String])->io::Result<i32> {
                 let remaining=30000u128.saturating_sub(power_started.elapsed().as_millis());
                 let _=respond(&mut stream,"200 OK","application/json",&format!("{{\"remainingMs\":{remaining}}}"));
             }
-            ("GET","/api/menu")=>{let mut data=menu.json();data.pop();data.push_str(&format!(",\"preparing\":{},\"managed\":{}}}",menu.preparing,_console_page.is_some()));let _=respond(&mut stream,"200 OK","application/json",&data);}
+            ("GET","/api/menu")=>{
+                let mut data=menu.json();data.pop();
+                let sched=if menu.idle_main{format!(",\"schedule\":{}",super::super::schedule::status_json())}else{String::new()};
+                data.push_str(&format!(",\"preparing\":{},\"managed\":{}{}}}",menu.preparing,_console_page.is_some(),sched));
+                let _=respond(&mut stream,"200 OK","application/json",&data);
+            }
+            ("GET","/api/schedule") if menu.idle_main=>{
+                let _=respond(&mut stream,"200 OK","application/json",&super::super::schedule::status_json().to_string());
+            }
+            ("POST","/api/schedule-pick") if menu.idle_main && req.body.len()==36=>{
+                match super::super::schedule::prepare_pick(&req.body) {
+                    Ok(v)=>{let _=respond(&mut stream,"200 OK","application/json",&v.to_string());}
+                    Err(e)=>{let _=respond(&mut stream,"400 Bad Request","text/plain",&e.to_string());}
+                }
+            }
+            ("POST","/api/schedule-import") if menu.idle_main && req.body.len()==36=>{
+                match super::super::schedule::import_main_list(&req.body) {
+                    Ok(v)=>{let _=respond(&mut stream,"200 OK","application/json",&v.to_string());}
+                    Err(e)=>{let _=respond(&mut stream,"400 Bad Request","text/plain",&e.to_string());}
+                }
+            }
+            ("POST","/api/schedule") if menu.idle_main && req.body.len()<=4096=>{
+                match super::super::schedule::save_from_json(&req.body) {
+                    Ok(v)=>{let _=respond(&mut stream,"200 OK","application/json",&v.to_string());}
+                    Err(e)=>{let _=respond(&mut stream,"400 Bad Request","text/plain",&e.to_string());}
+                }
+            }
             ("GET","/api/theme")=>{
                 if theme.is_none(){theme=Some(read_theme().unwrap_or_else(|_| "{}".into()));}
                 let _=respond(&mut stream,"200 OK","application/json",theme.as_deref().unwrap());

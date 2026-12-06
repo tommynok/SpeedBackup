@@ -129,7 +129,46 @@ internal fun chunkNativeLogs(rows:List<NativeLogRow>,gap:Int):List<NativeLogChun
     flush();return chunks
 }
 
-@Immutable data class NativeLogRow(val id:String,val text:AnnotatedString,val layout:android.text.StaticLayout,val divider:Boolean=false) {
+internal fun nativeLogPosition(chunks:List<NativeLogChunk>, rowId:String):Pair<Int,Int>? {
+    for((index,chunk) in chunks.withIndex()){
+        var offset=0
+        for(row in chunk.rows){
+            if(row.id==rowId)return index to offset
+            offset+=row.advance(chunk.gap)
+        }
+    }
+    return null
+}
+
+internal fun nativeLogPositionByOffset(chunks:List<NativeLogChunk>, from:Long):Pair<Int,Int>? {
+    if(from<0L)return null
+    for((index,chunk) in chunks.withIndex()){
+        var offset=0
+        for(row in chunk.rows){
+            if(row.from==from)return index to offset
+            offset+=row.advance(chunk.gap)
+        }
+    }
+    return null
+}
+
+private val logNormalSkipRegex = Regex("""(?:無變化|无变化|無更新|无更新|跳過備份|跳过备份|已是最新)""")
+private val logBenignZeroRegex = Regex("""((?:失敗|失败|錯誤|错误|異常|异常|未完成|警告|略過|跳过|跳過)\s*[:：=]?\s*0\b|\b0\s*(?:個|个|項|项|次)?\s*(?:失敗|失败|錯誤|错误|異常|异常|未完成|警告|略過|跳过|跳過)|\b(?:error|errors|err|failed|fail|warnings?|warn|errorRows|lastError|skipped|rc|exit|errno)\s*[:=]\s*(?:0|none|false|null|-)\b|跳過\s*[:：=]\s*\d+|跳过\s*[:：=]\s*\d+|無錯誤|无错误|無異常|无异常|沒有失敗|没有失败|沒有錯誤|没有错误|零失敗|零錯誤)""", RegexOption.IGNORE_CASE)
+private val logHardErrorRegex = Regex("""(\b(?:FATAL|ERROR|FAILED|EXCEPTION|PANIC|SEGFAULT|ABORTED|PERMISSION[\s_]+DENIED|TIMED[\s_]+OUT|BROKEN[\s_]+PIPE|OOM)\b|\b(?:rc|exit|errno)\s*[:=]\s*[1-9]\d*\b|(?:失敗|失败|錯誤|错误|未完成|損毀|损坏)\s*[:：=]\s*[1-9]\d*|備份失敗|备份失败|恢復失敗|恢复失败|上傳失敗|上传失败|下載失敗|下载失败|壓縮失敗|压缩失败|解壓失敗|解压失败|校驗失敗|校验失败|校驗不符|校验不符|連線失敗|连接失败|認證失敗|认证失败|讀取失敗|读取失败|寫入失敗|写入失败|操作失敗|操作失败|執行失敗|执行失败|失敗原因|失败原因|發生錯誤|发生错误|權限不足|权限不足|空間不足|空间不足|無法讀取|无法读取|無法寫入|无法写入|檔案損毀|文件损坏|連線逾時|连接超时|讀取逾時|读取超时|崩潰|崩溃|✕|❌)""", RegexOption.IGNORE_CASE)
+private val logSoftWarnRegex = Regex("""(\b(?:WARN|WARNING)\b|包含\s*keystore|keystore.*(?:閃退|闪退|失敗|失败|遺失|遗失|失效|不完整)|可能閃退|可能闪退|警告|重試中|重试中|重試第|重试第|降級|降级|部分成功|部分失敗|部分失败|略過執行中|跳过运行中|已中斷|已中断|⚠)""", RegexOption.IGNORE_CASE)
+
+internal fun classifyLogAnomaly(raw:String):Int {
+    val trimmed=raw.trim()
+    if(trimmed.isEmpty()||logNormalSkipRegex.containsMatchIn(trimmed))return 0
+    val cleaned=logBenignZeroRegex.replace(trimmed," ")
+    return when {
+        logHardErrorRegex.containsMatchIn(cleaned) -> 2
+        logSoftWarnRegex.containsMatchIn(cleaned) -> 1
+        else -> 0
+    }
+}
+
+@Immutable data class NativeLogRow(val id:String,val text:AnnotatedString,val layout:android.text.StaticLayout,val divider:Boolean=false,val from:Long=-1L) {
     fun advance(gap:Int):Int=layout.height+if(divider)gap*3 else gap
 }
 
@@ -225,7 +264,7 @@ internal fun prepareNativeLog(n:JSONObject,foreground:Color,width:Int,textSize:F
         rules.scaleNative(styled, scale)
     }
     val layout=android.text.StaticLayout.Builder.obtain(display,0,display.length,paint,width.coerceAtLeast(1)).setIncludePad(false).setBreakStrategy(android.text.Layout.BREAK_STRATEGY_HIGH_QUALITY).build()
-    return NativeLogRow(n.getString("id"),text,layout,n.optBoolean("divider"))
+    return NativeLogRow(n.getString("id"),text,layout,n.optBoolean("divider"),n.optLong("from",-1L))
 }
 
 private data class NativeDocumentStyle(val text:Color,val accent:Color,val backdrop:Backdrop,val scale:Float,val resumed:Boolean,val uiStyle:String,val card:Color,val field:Color,val muted:Color,val line:Color,val compact:Boolean=false,val grouped:Boolean=false,val inDialog:Boolean=false,val unset:String="未設定",val reducedMotion:Boolean=false,val controlText:Color=text,val controlMuted:Color=muted) {
@@ -438,22 +477,24 @@ internal fun consolePrefetchEdge(direction:Int,before:Long,after:Long,viewport:I
                 }
                 NativeComponentCard(style.uiStyle,style.card,surfaceStyle.text,modifier=Modifier.weight(1f),backdrop=style.backdrop,miuixRadius=22.dp){
                     var onlyAnomalies by remember(screen.optString("key")){mutableStateOf(false)}
-                    val normalSkipRegex=remember{Regex("""(?:無變化|无变化|無更新|无更新|跳過備份|跳过备份|已是最新)""")}
-                    val benignZeroRegex=remember{Regex("""((?:失敗|失败|錯誤|错误|異常|异常|未完成|警告|略過|跳过|跳過)\s*[:：=]?\s*0\b|\b0\s*(?:個|个|項|项|次)?\s*(?:失敗|失败|錯誤|错误|異常|异常|未完成|警告|略過|跳过|跳過)|\b(?:error|errors|err|failed|fail|warnings?|warn|errorRows|lastError|skipped|rc|exit|errno)\s*[:=]\s*(?:0|none|false|null|-)\b|跳過\s*[:：=]\s*\d+|跳过\s*[:：=]\s*\d+|無錯誤|无错误|無異常|无异常|沒有失敗|没有失败|沒有錯誤|没有错误|零失敗|零錯誤)""",RegexOption.IGNORE_CASE)}
-                    val hardErrorRegex=remember{Regex("""(\b(?:FATAL|ERROR|FAILED|EXCEPTION|PANIC|SEGFAULT|ABORTED|PERMISSION[\s_]+DENIED|TIMED[\s_]+OUT|BROKEN[\s_]+PIPE|OOM)\b|\b(?:rc|exit|errno)\s*[:=]\s*[1-9]\d*\b|(?:失敗|失败|錯誤|错误|未完成|損毀|损坏)\s*[:：=]\s*[1-9]\d*|備份失敗|备份失败|恢復失敗|恢复失败|上傳失敗|上传失败|下載失敗|下载失败|壓縮失敗|压缩失败|解壓失敗|解压失败|校驗失敗|校验失败|校驗不符|校验不符|連線失敗|连接失败|認證失敗|认证失败|讀取失敗|读取失败|寫入失敗|写入失败|操作失敗|操作失败|執行失敗|执行失败|失敗原因|失败原因|發生錯誤|发生错误|權限不足|权限不足|空間不足|空间不足|無法讀取|无法读取|無法寫入|无法写入|檔案損毀|文件损坏|連線逾時|连接超时|讀取逾時|读取超时|崩潰|崩溃|✕|❌)""",RegexOption.IGNORE_CASE)}
-                    val softWarnRegex=remember{Regex("""(\b(?:WARN|WARNING)\b|包含\s*keystore|keystore.*(?:閃退|闪退|失敗|失败|遺失|遗失|失效|不完整)|可能閃退|可能闪退|警告|重試中|重试中|重試第|重试第|降級|降级|部分成功|部分失敗|部分失败|略過執行中|跳过运行中|已中斷|已中断|⚠)""",RegexOption.IGNORE_CASE)}
-                    val anomalyEntries=remember(logs){
-                        logs.flatMap{it.rows}.mapNotNull{row->
-                            if(row.divider)return@mapNotNull null
-                            val raw=row.text.text.trim()
-                            if(raw.isEmpty()||normalSkipRegex.containsMatchIn(raw))return@mapNotNull null
-                            val cleaned=benignZeroRegex.replace(raw," ")
-                            val level=when{
-                                hardErrorRegex.containsMatchIn(cleaned) -> 2
-                                softWarnRegex.containsMatchIn(cleaned) -> 1
-                                else -> 0
+                    var highlightedRow by remember(followKey){mutableStateOf<String?>(null)}
+                    val screenAnomalies=screen.optJSONArray("anomalies")
+                    val anomalyScanning=screen.optBoolean("anomalyScanning")
+                    val jumpAnomalyId=screen.optString("jumpAnomalyId")
+                    data class AnomalyItem(val key:String,val text:String,val level:Int,val from:Long,val rowId:String?)
+                    val anomalyEntries=remember(logs,screenAnomalies){
+                        if(screenAnomalies!=null){
+                            List(screenAnomalies.length()){idx->
+                                val a=screenAnomalies.getJSONObject(idx)
+                                val off=a.optLong("from",-1L)
+                                AnomalyItem("off:$off:$idx",a.optString("text"),a.optInt("level",1),off,null)
                             }
-                            if(level>0) Pair(row,level) else null
+                        }else{
+                            logs.flatMap{it.rows}.mapNotNull{row->
+                                if(row.divider)return@mapNotNull null
+                                val level=classifyLogAnomaly(row.text.text)
+                                if(level>0) AnomalyItem("row:${row.id}",row.text.text.trim(),level,row.from,row.id) else null
+                            }
                         }
                     }
                     val totalLogRows=remember(logs){logs.sumOf{it.rows.size}}
@@ -468,7 +509,7 @@ internal fun consolePrefetchEdge(direction:Int,before:Long,after:Long,viewport:I
                         ){
                             BasicText(NativeLanguage.text(context,"即時執行日誌"),style=surfaceStyle.text(12,true).copy(color=surfaceStyle.muted))
                             Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(4.dp)){
-                                if(logs.isNotEmpty()&&(anomalyEntries.isNotEmpty()||onlyAnomalies)){
+                                if(logs.isNotEmpty()&&(anomalyEntries.isNotEmpty()||onlyAnomalies||anomalyScanning)){
                                     Box(
                                         Modifier.heightIn(min=36.dp)
                                             .clickable(role=Role.Button){onlyAnomalies=!onlyAnomalies}
@@ -476,7 +517,8 @@ internal fun consolePrefetchEdge(direction:Int,before:Long,after:Long,viewport:I
                                         contentAlignment=Alignment.Center
                                     ){
                                         Box(Modifier.clip(RoundedCornerShape(999.dp)).background(if(onlyAnomalies)Color(0xFFEF4444).copy(alpha=.16f) else surfaceStyle.text.copy(alpha=.07f)).padding(horizontal=10.dp,vertical=5.dp)){
-                                            val label=if(onlyAnomalies)"${NativeLanguage.text(context,"顯示全部")} ($totalLogRows)" else "${NativeLanguage.text(context,"僅異常")} (${anomalyEntries.size})"
+                                            val suffix=if(anomalyScanning)"…" else ""
+                                            val label=if(onlyAnomalies)"${NativeLanguage.text(context,"顯示全部")} ($totalLogRows)" else "${NativeLanguage.text(context,"僅異常")} (${anomalyEntries.size}$suffix)"
                                             BasicText(label,style=surfaceStyle.text(11,true).copy(color=if(onlyAnomalies)errTint else surfaceStyle.muted,fontFeatureSettings="tnum"))
                                         }
                                     }
@@ -485,7 +527,7 @@ internal fun consolePrefetchEdge(direction:Int,before:Long,after:Long,viewport:I
                                     Box(
                                         Modifier.heightIn(min=36.dp)
                                             .clickable(role=Role.Button){
-                                                val allText=(if(onlyAnomalies)anomalyEntries.joinToString("\n"){it.first.text.text} else logs.joinToString("\n"){it.text}).takeLast(200_000)
+                                                val allText=(if(onlyAnomalies)anomalyEntries.joinToString("\n"){it.text} else logs.joinToString("\n"){it.text}).takeLast(200_000)
                                                 val cm=context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
                                                 cm?.setPrimaryClip(android.content.ClipData.newPlainText("SpeedBackup Log",allText))
                                                 android.widget.Toast.makeText(context,NativeLanguage.text(context,"已複製目前日誌"),android.widget.Toast.LENGTH_SHORT).show()
@@ -530,16 +572,31 @@ internal fun consolePrefetchEdge(direction:Int,before:Long,after:Long,viewport:I
                         }else if(onlyAnomalies){
                             if(anomalyEntries.isEmpty()){
                                 Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
-                                    BasicText(NativeLanguage.text(context,"目前沒有警告或錯誤紀錄"),style=surfaceStyle.text(13).copy(color=surfaceStyle.muted))
+                                    BasicText(NativeLanguage.text(context,if(anomalyScanning)"正在掃描較早的執行日誌…" else "目前沒有警告或錯誤紀錄"),style=surfaceStyle.text(13).copy(color=surfaceStyle.muted))
                                 }
                             }else LazyColumn(modifier=Modifier.weight(1f).fillMaxWidth(),contentPadding=PaddingValues(horizontal=12.dp,vertical=10.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
-                                items(anomalyEntries.size,key={anomalyEntries[it].first.id}){idx->
-                                    val (row,level)=anomalyEntries[idx]
-                                    val isErr=level>=2
+                                items(anomalyEntries.size,key={anomalyEntries[it].key}){idx->
+                                    val item=anomalyEntries[idx]
+                                    val isErr=item.level>=2
                                     val tint=if(isErr)errTint else warnTint
                                     val bg=(if(isErr)Color(0xFFEF4444) else Color(0xFFF59E0B)).copy(alpha=if(isDarkSurface).15f else .11f)
-                                    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(bg).padding(horizontal=10.dp,vertical=6.dp)){
-                                        BasicText(row.text.text,style=surfaceStyle.text(12).copy(color=tint,fontFamily=androidx.compose.ui.text.font.FontFamily.Monospace))
+                                    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(bg).clickable(role=Role.Button){
+                                        val localPos=item.rowId?.let{nativeLogPosition(logs,it)} ?: nativeLogPositionByOffset(logs,item.from)
+                                        following=false
+                                        saveFollowing(false)
+                                        scrollGesture=0
+                                        scrollDirection=0
+                                        inputGestureActive=false
+                                        onlyAnomalies=false
+                                        if(localPos!=null){
+                                            highlightedRow=item.rowId
+                                            list.requestScrollToItem(localPos.first,localPos.second)
+                                            if(!historyActive)history?.optString("readId")?.takeIf{it.isNotEmpty()}?.let{send("click",it)}
+                                        }else if(item.from>=0L && jumpAnomalyId.isNotEmpty()){
+                                            send("click",jumpAnomalyId,item.from.toString())
+                                        }
+                                    }.padding(horizontal=10.dp,vertical=6.dp)){
+                                        BasicText(item.text,style=surfaceStyle.text(12).copy(color=tint,fontFamily=androidx.compose.ui.text.font.FontFamily.Monospace))
                                     }
                                 }
                             }
@@ -552,6 +609,7 @@ internal fun consolePrefetchEdge(direction:Int,before:Long,after:Long,viewport:I
                                     drawIntoCanvas{canvas->
                                         val native=canvas.nativeCanvas;native.save()
                                         for(row in chunk.rows){
+                                            if(row.id==highlightedRow)drawRect(style.accent.copy(alpha=.20f),Offset.Zero,androidx.compose.ui.geometry.Size(size.width,row.layout.height.toFloat()))
                                             if(row.divider)native.drawLine(0f,row.layout.height*.5f,size.width,row.layout.height*.5f,dividerPaint)
                                             else row.layout.draw(native)
                                             native.translate(0f,row.advance(chunk.gap).toFloat())
@@ -803,11 +861,13 @@ internal fun consolePrefetchEdge(direction:Int,before:Long,after:Long,viewport:I
 }
 
 @Composable private fun nativeBrandBackground(s:NativeDocumentStyle):Modifier {
-    // Opaque semantic surface, matching the About model background.
+    // Miuix uses HyperOS-inspired flowing AGSL aurora glow; MD3E stays on clean Material surface.
     // Brand ink/logo motion and glass/navigation effects remain independent.
-    val base=if(LocalNativeMaterial.current)
-        androidx.compose.material3.MaterialTheme.colorScheme.background else s.card
-    return Modifier.background(base)
+    if(LocalNativeMaterial.current) {
+        return Modifier.background(androidx.compose.material3.MaterialTheme.colorScheme.background)
+    }
+    val playing=s.resumed&&!s.reducedMotion&&LocalNativeNavigationActive.current
+    return Modifier.brandAuroraBackground(s.card, playing, s.card.luminance()<.5f)
 }
 
 @Composable private fun NativeBrandHeader(n:JSONObject,s:NativeDocumentStyle) {
@@ -816,16 +876,16 @@ internal fun consolePrefetchEdge(direction:Int,before:Long,after:Long,viewport:I
     val runtimeVersion=n.optString("detail").trim()
     val version=listOf(runtimeVersion,appVersion.takeIf{it.isNotBlank()}?.let{"App $it"}.orEmpty()).filter{it.isNotBlank()}.joinToString(" · ")
     val compact=LocalConfiguration.current.screenHeightDp<520
-    val material=LocalNativeMaterial.current
-    Column(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=if(compact)24.dp else 56.dp),horizontalAlignment=Alignment.CenterHorizontally) {
-        if(material) Image(androidx.compose.ui.res.painterResource(R.drawable.brand_logo),null,Modifier.size(if(compact)80.dp else 96.dp))
-        else Image(androidx.compose.ui.res.painterResource(R.drawable.brand_mark),null,Modifier.size(if(compact)80.dp else 100.dp).brandInk(s.resumed&&!s.reducedMotion&&LocalNativeNavigationActive.current,s.card.luminance()<.5f))
-        Spacer(Modifier.height(12.dp))
+    val playing=s.resumed&&!s.reducedMotion&&LocalNativeNavigationActive.current
+    Column(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=if(compact)20.dp else 44.dp),horizontalAlignment=Alignment.CenterHorizontally) {
+        NativeBrandLogo3D(Modifier.size(if(compact)108.dp else 136.dp), playing)
+        Spacer(Modifier.height(10.dp))
+        BasicText(n.optString("label","SpeedBackup"),Modifier.fillMaxWidth(),style=s.text(22,true).copy(color=s.text,textAlign=androidx.compose.ui.text.style.TextAlign.Center))
         if(version.isNotBlank()) {
-            Spacer(Modifier.height(12.dp))
-            BasicText(version,Modifier.fillMaxWidth(),style=s.text(15).copy(color=s.muted,textAlign=androidx.compose.ui.text.style.TextAlign.Center))
+            Spacer(Modifier.height(6.dp))
+            BasicText(version,Modifier.fillMaxWidth(),style=s.text(14).copy(color=s.muted,textAlign=androidx.compose.ui.text.style.TextAlign.Center))
         }
-        Spacer(Modifier.height(if(compact)8.dp else 24.dp))
+        Spacer(Modifier.height(if(compact)8.dp else 20.dp))
     }
 }
 
@@ -1271,7 +1331,7 @@ private val transferPercentage=Regex("^(.*?)([0-9]+(?:\\.[0-9]+)?%)$")
             countText.isNotEmpty()&&!cleanStepText.contains(countText)->"$cleanStepText · $countText"
             else->cleanStepText
         }
-        val appBitmap by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(null,if(workers.isEmpty())pkgName else "",if(workers.isEmpty())iconB64 else "",itemKind,workers.isEmpty()) {
+        val appBitmap by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(null,n.optInt("iconUser",-1),if(workers.isEmpty())pkgName else "",if(workers.isEmpty())iconB64 else "",itemKind,workers.isEmpty()) {
             if(workers.isNotEmpty()){value=null;return@produceState}
             value=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 if(itemKind=="restore_app"&&iconB64.isNotEmpty()){
@@ -1285,14 +1345,7 @@ private val transferPercentage=Regex("^(.*?)([0-9]+(?:\\.[0-9]+)?%)$")
                     }catch(_:Exception){}
                 }
                 if(pkgName.isNotEmpty()&&itemKind in setOf("app","restore_app")){
-                    try{
-                        val d=context.packageManager.getApplicationIcon(pkgName)
-                        val sz=96
-                        val bmp=android.graphics.Bitmap.createBitmap(sz,sz,android.graphics.Bitmap.Config.ARGB_8888)
-                        val c=android.graphics.Canvas(bmp)
-                        d.setBounds(0,0,sz,sz);d.draw(c)
-                        bmp.asImageBitmap()
-                    }catch(_:Exception){null}
+                    InstalledIcons.bitmap(context,n.optInt("iconUser",-1),pkgName)?.asImageBitmap()
                 }else null
             }
         }
@@ -1339,7 +1392,7 @@ private val transferPercentage=Regex("^(.*?)([0-9]+(?:\\.[0-9]+)?%)$")
                 if(workers.isNotEmpty()) {
                     Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(6.dp)){
                         for(worker in workers) key(worker.optString("op"),worker.optInt("index"),worker.optString("pkg")) {
-                            NativeWorkerProgress(worker,surface,phaseColor,tileBg,animate)
+                            NativeWorkerProgress(worker,n.optInt("iconUser",-1),surface,phaseColor,tileBg,animate)
                         }
                     }
                 } else {
@@ -1425,7 +1478,7 @@ private val transferPercentage=Regex("^(.*?)([0-9]+(?:\\.[0-9]+)?%)$")
     }
 }
 
-@Composable private fun NativeWorkerProgress(worker:JSONObject,style:NativeDocumentStyle,accent:Color,tileBg:Color,animate:Boolean) {
+@Composable private fun NativeWorkerProgress(worker:JSONObject,iconUser:Int,style:NativeDocumentStyle,accent:Color,tileBg:Color,animate:Boolean) {
     val context=androidx.compose.ui.platform.LocalContext.current
     val pkg=worker.optString("pkg")
     val name=worker.optString("app").ifBlank{pkg}
@@ -1459,16 +1512,9 @@ private val transferPercentage=Regex("^(.*?)([0-9]+(?:\\.[0-9]+)?%)$")
         items>0 && completed in 0..items -> "$completed/$items"
         else -> ""
     }
-    val iconBitmap by produceState<ImageBitmap?>(null,pkg) {
+    val iconBitmap by produceState<ImageBitmap?>(null,iconUser,pkg) {
         value=if(pkg.isNotEmpty()) withContext(Dispatchers.IO) {
-            try {
-                val d=context.packageManager.getApplicationIcon(pkg)
-                val sz=72
-                val bmp=android.graphics.Bitmap.createBitmap(sz,sz,android.graphics.Bitmap.Config.ARGB_8888)
-                val c=android.graphics.Canvas(bmp)
-                d.setBounds(0,0,sz,sz);d.draw(c)
-                bmp.asImageBitmap()
-            } catch(_:Exception) { null }
+            InstalledIcons.bitmap(context,iconUser,pkg)?.asImageBitmap()
         } else null
     }
     Column(

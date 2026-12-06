@@ -3,13 +3,14 @@ package io.github.yawasau.speedbackup.webview
 import org.json.JSONObject
 
 /** A discovery offer never starts a backup. Only the explicitly selected host gets credentials. */
-internal class NativeConnectionPrompt(private val session:NativeSession,private val eligible:()->Boolean,private val automatic:()->Boolean):AutoCloseable {
+internal class NativeConnectionPrompt(private val session:NativeSession,private val eligible:()->Boolean,private val automatic:()->Boolean,private val protocolFilter:()->String?={null}):AutoCloseable {
     private val c get()=session.controls
     private var scan:NativeDiscovery?=null
     private var offered=false
     private var closed=false
     private var requested=false
     private var setupType:String?=null
+    private fun activeType():String=NativeDiscovery.normalizeProtocol(setupType?:protocolFilter())
     private var afterSave:(()->Unit)?=null
     fun setup(type:String,onSaved:()->Unit){
         if(closed||saving)return
@@ -64,8 +65,8 @@ internal class NativeConnectionPrompt(private val session:NativeSession,private 
         if(closed||offered||!canOffer())return
         if(scan!=null){if(foundAny){offered=true;showing=true};return}
         completed=false;scanError=""
-        scan=NativeDiscovery(session,setupType.orEmpty()){
-            foundAny=scan?.endpoints?.any{!it.candidate}==true
+        scan=NativeDiscovery(session,activeType()){
+            foundAny=scan?.hasMatched==true
             completed=scan?.running==false&&scan?.failed==false
             scanError=if(scan?.failed==true)scan?.message.orEmpty() else ""
             if(!offered&&canOffer()&&foundAny){offered=true;showing=true}
@@ -81,7 +82,7 @@ internal class NativeConnectionPrompt(private val session:NativeSession,private 
         val enteredUser=user;val enteredPassword=password
         discovery.resolve(endpoint,enteredUser,enteredPassword,{target,error->selected=target;message=error}){verified->
             selected=verified;saving=true;message="連線可用，正在儲存…";session.emit()
-            val body=obj("activateRemote" to (setupType!=null),"protocol" to if(verified.type=="SMB")"smb" else "webdav","url" to verified.url,"identity" to verified.identity,"user" to enteredUser,"password" to enteredPassword,"revision" to revision).toString()
+            val body=obj("activateRemote" to (setupType!=null),"protocol" to NativeDiscovery.protocolKey(verified.type),"url" to verified.url,"identity" to verified.identity,"user" to enteredUser,"password" to enteredPassword,"revision" to revision).toString()
             Thread({
                 val ok=try{session.api.fork().use{it.post("discovery-save",body)};true}catch(_:Exception){false}
                 session.execute{if(!closed){saving=false;if(ok){session.status="連線驗證成功，地址與帳密已儲存。";val done=afterSave;back(false);if(done!=null)done() else session.emit()}else{message="連線可用，但儲存失敗或設定已變更。請取消後從設定頁確認，未自動覆蓋。";session.emit()}}}
@@ -93,11 +94,11 @@ internal class NativeConnectionPrompt(private val session:NativeSession,private 
         val discovery=scan?:return null
         val busy=saving||discovery.resolving
         val endpoint=selected
-        val nodes=mutableListOf(c.node("connection:title","text",if(endpoint==null)"發現 ${setupType?:"SMB／WebDAV"} 服務" else "${endpoint.type} 連線設定"))
+        val nodes=mutableListOf(c.node("connection:title","text",if(endpoint==null)discovery.dialogTitle else "${endpoint.type} 連線設定"))
         if(endpoint==null){
             if(discovery.running)nodes+=c.node("connection:scan","loading",discovery.message)
             nodes+=c.node("connection:hint","text","選擇設備後輸入帳密；驗證可用才儲存，不會開始備份。")
-            val matches=discovery.endpoints.filter{!it.candidate && (setupType==null||it.type.equals(setupType,true))}
+            val matches=discovery.matchedEndpoints()
             if(!discovery.running && matches.isEmpty()){
                 nodes+=c.node("connection:empty","text",if(discovery.failed)discovery.message else "沒有找到服務，請確認手機與伺服器連到同一個區域網路。")
                 nodes+=c.button("connection:retry","重新搜尋"){scan?.close();scan=null;offered=false;requested=true;start();session.emit()}

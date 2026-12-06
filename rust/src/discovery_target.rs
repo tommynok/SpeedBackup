@@ -23,6 +23,12 @@ pub fn resolve(body:&str,cancel:Option<&CancelEvent>)->io::Result<Value>{
     let ip:std::net::IpAddr=host.parse().map_err(|_|io::Error::other("搜尋地址必須是 IP"))?;
     if ip.is_unspecified()||ip.is_loopback()||ip.is_multicast()||url.contains(['?','#','\\']){return Err(io::Error::other("搜尋地址無效"));}
     if [user,pass].iter().any(|s|s.len()>4096||s.chars().any(char::is_control)){return Err(io::Error::other("帳密含不支援的控制字元"));}
+    if let Some(interface)=request["interface"].as_str().filter(|s|!s.is_empty()) {
+        let route=super::super::super::remote_health::numeric_route_key(&host).unwrap_or_default();
+        if !route.split('|').any(|v|v.strip_prefix("dev=")==Some(interface)) {
+            return Err(io::Error::other("搜尋時的局域網介面與目前路由不同，請重新搜尋"));
+        }
+    }
     let scratch=Scratch::new()?;
     let exe=std::env::current_exe()?;let tools=exe.parent().ok_or_else(||io::Error::other("工具位置無效"))?;
     if protocol=="webdav" {

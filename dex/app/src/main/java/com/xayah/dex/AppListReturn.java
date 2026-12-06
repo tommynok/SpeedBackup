@@ -540,6 +540,12 @@ public final class AppListReturn {
         finally{process.getInputStream().close();}
     }
     private static boolean returned(String value){return "RETURNED".equals(value)||"ALREADY_ORIGIN".equals(value);}
+    private static ApplicationInfo iconInfo(Object pm, int user, String pkg) throws Exception {
+        ApplicationInfo app;
+        try { app=(ApplicationInfo)call(pm,"getApplicationInfo",pkg,0L,user); }
+        catch(NoSuchMethodException old){ app=(ApplicationInfo)call(pm,"getApplicationInfo",pkg,0,user); }
+        return app!=null && app.uid/100000==user && pkg.equals(app.packageName) ? app : null;
+    }
     private static String icons(String request,IBinder endpoint) throws Exception {
         String[] fields=request.split("\\t",-1);
         if(fields.length<3||fields.length>102||!fields[1].matches("[0-9]{1,5}"))throw new IllegalArgumentException("icon request");
@@ -551,10 +557,8 @@ public final class AppListReturn {
         for(int i=2;i<fields.length;i++){
             String value="";
             if(System.nanoTime()<deadline)try{
-                ApplicationInfo app;
-                try{app=(ApplicationInfo)call(pm,"getApplicationInfo",fields[i],0L,user);}
-                catch(NoSuchMethodException old){app=(ApplicationInfo)call(pm,"getApplicationInfo",fields[i],0,user);}
-                if(app!=null&&app.uid/100000==user&&fields[i].equals(app.packageName)){
+                ApplicationInfo app=iconInfo(pm,user,fields[i]);
+                if(app!=null){
                     Parcel data=Parcel.obtain(),reply=Parcel.obtain();
                     try{
                         data.writeInterfaceToken(PROTOCOL);data.writeInt(1);app.writeToParcel(data,0);
@@ -569,6 +573,28 @@ public final class AppListReturn {
         }
         return out.toString();
     }
+    private static void dispatchIconBatch(String request, IBinder endpoint, ExecutorService worker, AtomicBoolean busy) {
+        if (!busy.compareAndSet(false, true)) {
+            System.out.println("ICONS\t");
+            System.out.flush();
+            return;
+        }
+        worker.execute(() -> {
+            String result;
+            try {
+                result = icons(request, endpoint);
+            } catch (Exception e) {
+                System.err.println("WEBVIEW_ICON_BATCH_FAILED error=" + e.getClass().getSimpleName());
+                result = "ICONS\t";
+            }
+            // Rust sends at most one outstanding request on this ordered pipe.
+            // Clear busy before publishing completion so its next request can run.
+            busy.set(false);
+            System.out.println(result);
+            System.out.flush();
+        });
+    }
+
     private static void iconSocket(String originName,AtomicReference<IBinder> endpoint){
         if(originName==null||originName.length()>90)return;
         try{
@@ -692,6 +718,21 @@ public final class AppListReturn {
                 data.enforceInterface(PROTOCOL);
                 if(code==1){IBinder b=data.readStrongBinder();if(b==null||!endpoint.compareAndSet(null,b))return false;
                     b.linkToDeath(()->{command.compareAndSet(0,3);closed.countDown();event.countDown();ready.countDown();},0);if(deferReady){System.out.println("BOUND");System.out.flush();}return true;}
+                if(code==10){
+                    int user=data.readInt();
+                    String pkg=data.readString();
+                    if(reply==null||endpoint.get()==null||closed.getCount()==0||user<0||user>99999||
+                            pkg==null||pkg.length()>265||!pkg.matches("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)*"))return false;
+                    long identity=Binder.clearCallingIdentity();
+                    try{
+                        Object pm=HiddenApiServices.interfaceService("package","android.content.pm.IPackageManager$Stub");
+                        ApplicationInfo app=iconInfo(pm,user,pkg);
+                        reply.writeNoException();reply.writeInt(app==null?0:1);
+                        if(app!=null)app.writeToParcel(reply,0);
+                        return true;
+                    }catch(Exception unavailable){return false;}
+                    finally{Binder.restoreCallingIdentity(identity);}
+                }
                 if(code==7){if(endpoint.get()==null)return false;ready.countDown();return true;}
                 if(code==8){presentationFailed.set(true);System.err.println("WEBVIEW_PRESENTATION_FAILED uid="+uid);ready.countDown();return true;}
                 if(code==9){String detail=data.readString();if(detail!=null&&detail.length()<=1024&&diagnosticCount.getAndIncrement()<64&&detail.matches("[a-zA-Z0-9 _:=.\\-]+"))System.err.println("WEBVIEW_DIAGNOSTIC uid="+uid+" "+detail);return true;}
@@ -734,7 +775,7 @@ public final class AppListReturn {
             iconSocket(originName,endpoint);
             System.out.println("READY");System.out.flush();
             final ExecutorService iconWorker=Executors.newSingleThreadExecutor(r->{Thread t=new Thread(r,"webview-icons");t.setDaemon(true);return t;});
-            final AtomicBoolean iconsDown=new AtomicBoolean(),iconsBusy=new AtomicBoolean();
+            final AtomicBoolean iconsBusy=new AtomicBoolean();
             Thread input=new Thread(()->{try{
                 BufferedInputStream commands=new BufferedInputStream(System.in);
                 StringBuilder line;int c;
@@ -762,10 +803,7 @@ public final class AppListReturn {
                         System.out.println((detached?"NAV_CLOSED":ok?"NAV_OK":"NAV_FALLBACK")+"\t"+nav[1]);System.out.flush();continue;
                     }
                     if(c=='\n'&&line.toString().startsWith("ICONS\t")){
-                        final String request=line.toString();
-                        if(!iconsDown.get()&&iconsBusy.compareAndSet(false,true)){
-                            iconWorker.submit(()->{try{System.out.println(icons(request,endpoint.get()));}catch(Exception e){iconsDown.set(true);System.out.println("ICONS\t");}finally{System.out.flush();iconsBusy.set(false);}});
-                        }else{System.out.println("ICONS\t");System.out.flush();}
+                        dispatchIconBatch(line.toString(), endpoint.get(), iconWorker, iconsBusy);
                         continue;
                     }
                     break;

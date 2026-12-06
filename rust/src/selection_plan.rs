@@ -51,8 +51,21 @@ fn remote_catalog(listing:&str,fallback:Option<&str>,media:&str)->io::Result<Str
  if wifi{out.push_str("wifi\n");}if comm{out.push_str("#@telephony:messages # 簡訊與 MMS\n#@telephony:calls # 通話紀錄\n");}
  selection_rows(&out,"remote")?;Ok(out)
 }
+fn selection_items(path:&str)->io::Result<()> {
+    let src=input(path)?;
+    let selected=selection_rows(&src.1,"remote")?;
+    unchanged(std::slice::from_ref(&src))?;
+    for row in selected.into_iter().filter(|r|r.enabled) { println!("{}",row.label); }
+    Ok(())
+}
 pub(super) fn command(args:&[String])->Option<io::Result<()>> {
- let action=args.first()?.as_str();if !matches!(action,"--ssaid-filter"|"--ssaid-rows"|"--items"|"--media-plan"|"--media-candidates"|"--remote-catalog"|"--selected-media"|"--has-media-all"|"--module-map"){return None;}
+ let action=args.first()?.as_str();
+ // The restore owner already copied its list into private staging. An unrelated
+ // editor may hold the global lock, so verify the snapshot itself before emitting.
+ if action=="--snapshot-items" {
+     return Some(match args { [_,path]=>selection_items(path), _=>Err(err("expected a selection snapshot")) });
+ }
+ if !matches!(action,"--ssaid-filter"|"--ssaid-rows"|"--items"|"--media-plan"|"--media-candidates"|"--remote-catalog"|"--selected-media"|"--has-media-all"|"--module-map"){return None;}
  Some((||{
   let _lock=editor_lock()?;
   match action {
@@ -60,7 +73,7 @@ pub(super) fn command(args:&[String])->Option<io::Result<()>> {
     let inputs=vec![input(&args[1])?,input(&args[2])?];
     let out=if action=="--ssaid-filter"{selected_details(&inputs[0].1,&inputs[1].1)?}else{selected_ssaid_rows(&inputs[0].1,&inputs[1].1)?};publish(&args[3],&out,&inputs)
    },
-   "--items" if args.len()==2=>{let src=input(&args[1])?;let selected=selection_rows(&src.1,"remote")?;unchanged(std::slice::from_ref(&src))?;for row in selected.into_iter().filter(|r|r.enabled){println!("{}",row.label);}Ok(())},
+   "--items" if args.len()==2=>selection_items(&args[1]),
    "--module-map" if args.len()==3=>{
     let src=input(&args[1])?;let dir=Path::new(&args[2]);let m=fs::symlink_metadata(dir)?;
     if !dir.is_absolute()||!m.is_dir()||m.uid()!=0||m.mode()&0o777!=0o700{return Err(err("module cache directory"));}

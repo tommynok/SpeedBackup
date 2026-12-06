@@ -5,11 +5,26 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Display state for Rust's event stream; all discovery and validation live in Rust. */
-internal class NativeDiscovery(private val session:NativeSession,private val protocol:String="",private val onUpdate:()->Unit={}):AutoCloseable {
-    data class Endpoint(val name:String,val type:String,val address:String,val url:String,val identity:String,val candidate:Boolean=false) {
+internal class NativeDiscovery(private val session:NativeSession,protocol:String="",private val onUpdate:()->Unit={}):AutoCloseable {
+    companion object {
+        fun normalizeProtocol(raw:String?):String=when(raw?.trim()?.lowercase()){
+            "smb" -> "SMB"
+            "webdav" -> "WebDAV"
+            else -> ""
+        }
+        fun protocolKey(type:String):String=if(type.equals("SMB",true))"smb" else "webdav"
+        fun iconKey(type:String):String=if(type.equals("SMB",true))"smb_url" else "webdav_url"
+    }
+    private val protocol=normalizeProtocol(protocol)
+    val protocolLabel:String get()=protocol.ifEmpty{"SMB／WebDAV"}
+    val dialogTitle:String get()="發現 $protocolLabel 服務"
+    fun matchedEndpoints(includeCandidates:Boolean=false):List<Endpoint> =
+        endpoints.filter{(includeCandidates || !it.candidate) && (protocol.isEmpty() || it.type.equals(protocol,true))}
+    val hasMatched:Boolean get()=matchedEndpoints(includeCandidates=false).isNotEmpty()
+    data class Endpoint(val name:String,val type:String,val address:String,val url:String,val identity:String,val candidate:Boolean=false,val networkInterface:String="") {
         val title:String get(){
             val path=runCatching{android.net.Uri.parse(url).lastPathSegment}.getOrNull().orEmpty()
-            if(type=="SMB")return if(path.isEmpty())"SMB · $address" else "SMB · $path"
+            if(type.equals("SMB",true))return if(path.isEmpty())"SMB · $address" else "SMB · $path"
             val product=runCatching{JSONObject(identity).optString("product")}.getOrNull()
             if(product=="SpeedBackup")return "SpeedBackup Server · WebDAV"
             return if(name.startsWith("WebDAV 服務")||name.startsWith("WebDAV 候選")||name.isBlank())"WebDAV · $address" else "$name · WebDAV"
@@ -44,7 +59,7 @@ internal class NativeDiscovery(private val session:NativeSession,private val pro
                         if(!stopped.get()) {
                             data.optJSONArray("endpoints")?.let{rows->
                                 endpoints=(0 until rows.length()).map{rows.getJSONObject(it)}.filter{protocol.isEmpty()||it.optString("type").equals(protocol,true)}.map{
-                                    Endpoint(it.getString("name"),it.getString("type"),it.getString("address"),it.getString("url"),it.optString("identity"),it.optBoolean("candidate"))
+                                    Endpoint(it.getString("name"),it.getString("type"),it.getString("address"),it.getString("url"),it.optString("identity"),it.optBoolean("candidate"),it.optString("interface"))
                                 }
                             }
                             running=data.optBoolean("running")
@@ -74,10 +89,10 @@ internal class NativeDiscovery(private val session:NativeSession,private val pro
     fun resolve(endpoint:Endpoint,user:String,password:String,onAuthenticationRequired:(Endpoint,String)->Unit,onUnavailable:()->Unit={},onVerified:(Endpoint)->Unit){
         if(closed||resolving)return
         credentials.clear()
-        stop();resolving=true;message=if(endpoint.type=="SMB")"正在讀取共用資料夾並確認地址…" else "正在確認 WebDAV 完整地址…"
+        stop();resolving=true;message=if(endpoint.type.equals("SMB",true))"正在讀取共用資料夾並確認地址…" else "正在確認 WebDAV 完整地址…"
         val api=session.api.fork();targetTransport=api
         targetId=UUID.randomUUID().toString().replace("-","")
-        val body=JSONObject().put("requestId",targetId).put("protocol",if(endpoint.type=="SMB")"smb" else "webdav").put("url",endpoint.url).put("identity",endpoint.identity).put("user",user).put("password",password).toString()
+        val body=JSONObject().put("requestId",targetId).put("protocol",protocolKey(endpoint.type)).put("url",endpoint.url).put("identity",endpoint.identity).put("interface",endpoint.networkInterface).put("user",user).put("password",password).toString()
         session.emit()
         Thread({
             try{

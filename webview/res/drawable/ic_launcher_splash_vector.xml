@@ -1,0 +1,161 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Maps 0..512 into 18..90 (72dp safe circle for Android 12+ SplashScreen) -->
+    <group
+        android:translateX="18"
+        android:translateY="18"
+        android:scaleX="0.140625"
+        android:scaleY="0.140625">
+
+        <!-- 1. NAS Aluminum Chassis + Recessed Drive Bays -->
+        <group
+            android:name="nas_chassis_group"
+            android:pivotX="256"
+            android:pivotY="256"
+            android:scaleX="0.90"
+            android:scaleY="0.90">
+            <!-- Chassis feet -->
+            <path
+                android:name="nas_feet_path"
+                android:fillAlpha="0"
+                android:fillColor="#1E293B"
+                android:pathData="M118,418 H156 V428 A6,6 0 0 1 150,434 H124 A6,6 0 0 1 118,428 Z M356,418 H394 V428 A6,6 0 0 1 388,434 H362 A6,6 0 0 1 356,428 Z" />
+            <!-- Chassis body -->
+            <path
+                android:name="nas_body_path"
+                android:fillAlpha="0"
+                android:fillColor="#151E2C"
+                android:strokeAlpha="0"
+                android:strokeColor="#3A4B63"
+                android:strokeWidth="8"
+                android:pathData="M112,92 H400 A36,36 0 0 1 436,128 V384 A36,36 0 0 1 400,420 H112 A36,36 0 0 1 76,384 V128 A36,36 0 0 1 112,92 Z" />
+            <!-- Empty dark bay slots -->
+            <path
+                android:name="nas_slots_path"
+                android:fillAlpha="0"
+                android:fillColor="#0B111C"
+                android:pathData="M126,124 H386 A22,22 0 0 1 408,146 V178 A22,22 0 0 1 386,200 H126 A22,22 0 0 1 104,178 V146 A22,22 0 0 1 126,124 Z M126,218 H386 A22,22 0 0 1 408,240 V272 A22,22 0 0 1 386,294 H126 A22,22 0 0 1 104,272 V240 A22,22 0 0 1 126,218 Z M126,312 H386 A22,22 0 0 1 408,334 V366 A22,22 0 0 1 386,388 H126 A22,22 0 0 1 104,366 V334 A22,22 0 0 1 126,312 Z" />
+        </group>
+
+        <!-- 2. Clipped Interior: Three Hot-Swap Drives Flying In from Right -->
+        <group android:name="drives_clip_group">
+            <clip-path android:pathData="M112,96 H400 A32,32 0 0 1 432,128 V384 A32,32 0 0 1 400,416 H112 A32,32 0 0 1 80,384 V128 A32,32 0 0 1 112,96 Z" />
+
+            <!-- Bottom Drive (drive_3) -->
+            <group
+                android:name="drive_3_group"
+                android:translateX="220">
+                <path
+                    android:name="drive_3_body"
+                    android:fillAlpha="0"
+                    android:fillColor="#4E5E75"
+                    android:pathData="M132,316 H380 A20,20 0 0 1 400,336 V364 A20,20 0 0 1 380,384 H132 A20,20 0 0 1 112,364 V336 A20,20 0 0 1 132,316 Z" />
+                <path
+                    android:name="drive_3_highlight"
+                    android:fillAlpha="0"
+                    android:fillColor="#6A7D96"
+                    android:pathData="M136,319 H376 A14,14 0 0 1 390,326 H122 A14,14 0 0 1 136,319 Z" />
+                <path
+                    android:name="drive_3_latch"
+                    android:fillAlpha="0"
+                    android:fillColor="#1A2433"
+                    android:pathData="M342,334 H378 A8,8 0 0 1 386,342 V358 A8,8 0 0 1 378,366 H342 A8,8 0 0 1 334,358 V342 A8,8 0 0 1 342,334 Z" />
+                <path
+                    android:name="drive_3_grip"
+                    android:fillAlpha="0"
+                    android:fillColor="#94A3B8"
+                    android:pathData="M368,340 H374 A3,3 0 0 1 377,343 V357 A3,3 0 0 1 374,360 H368 A3,3 0 0 1 365,357 V343 A3,3 0 0 1 368,340 Z" />
+                <path
+                    android:name="led_3_path"
+                    android:fillAlpha="0"
+                    android:fillColor="#64748B"
+                    android:pathData="M138,350 A10,10 0 1 1 158,350 A10,10 0 1 1 138,350 Z" />
+            </group>
+
+            <!-- Middle Drive (drive_2) -->
+            <group
+                android:name="drive_2_group"
+                android:translateX="220">
+                <path
+                    android:name="drive_2_body"
+                    android:fillAlpha="0"
+                    android:fillColor="#3D4C61"
+                    android:pathData="M132,222 H380 A20,20 0 0 1 400,242 V270 A20,20 0 0 1 380,290 H132 A20,20 0 0 1 112,270 V242 A20,20 0 0 1 132,222 Z" />
+                <path
+                    android:name="drive_2_highlight"
+                    android:fillAlpha="0"
+                    android:fillColor="#556780"
+                    android:pathData="M136,225 H376 A14,14 0 0 1 390,232 H122 A14,14 0 0 1 136,225 Z" />
+                <path
+                    android:name="drive_2_latch"
+                    android:fillAlpha="0"
+                    android:fillColor="#141D2B"
+                    android:pathData="M342,240 H378 A8,8 0 0 1 386,248 V264 A8,8 0 0 1 378,272 H342 A8,8 0 0 1 334,264 V248 A8,8 0 0 1 342,240 Z" />
+                <path
+                    android:name="drive_2_grip"
+                    android:fillAlpha="0"
+                    android:fillColor="#8B9DB3"
+                    android:pathData="M368,246 H374 A3,3 0 0 1 377,249 V263 A3,3 0 0 1 374,266 H368 A3,3 0 0 1 365,263 V249 A3,3 0 0 1 368,246 Z" />
+                <path
+                    android:name="led_2_path"
+                    android:fillAlpha="0"
+                    android:fillColor="#64748B"
+                    android:pathData="M138,256 A10,10 0 1 1 158,256 A10,10 0 1 1 138,256 Z" />
+            </group>
+
+            <!-- Top Drive (drive_1) -->
+            <group
+                android:name="drive_1_group"
+                android:translateX="220">
+                <path
+                    android:name="drive_1_body"
+                    android:fillAlpha="0"
+                    android:fillColor="#2E3B4E"
+                    android:pathData="M132,128 H380 A20,20 0 0 1 400,148 V176 A20,20 0 0 1 380,196 H132 A20,20 0 0 1 112,176 V148 A20,20 0 0 1 132,128 Z" />
+                <path
+                    android:name="drive_1_highlight"
+                    android:fillAlpha="0"
+                    android:fillColor="#43546D"
+                    android:pathData="M136,131 H376 A14,14 0 0 1 390,138 H122 A14,14 0 0 1 136,131 Z" />
+                <path
+                    android:name="drive_1_latch"
+                    android:fillAlpha="0"
+                    android:fillColor="#0F1724"
+                    android:pathData="M342,146 H378 A8,8 0 0 1 386,154 V170 A8,8 0 0 1 378,178 H342 A8,8 0 0 1 334,170 V154 A8,8 0 0 1 342,146 Z" />
+                <path
+                    android:name="drive_1_grip"
+                    android:fillAlpha="0"
+                    android:fillColor="#7D90A8"
+                    android:pathData="M368,152 H374 A3,3 0 0 1 377,155 V169 A3,3 0 0 1 374,172 H368 A3,3 0 0 1 365,169 V155 A3,3 0 0 1 368,152 Z" />
+                <path
+                    android:name="led_1_path"
+                    android:fillAlpha="0"
+                    android:fillColor="#64748B"
+                    android:pathData="M138,162 A10,10 0 1 1 158,162 A10,10 0 1 1 138,162 Z" />
+            </group>
+        </group>
+
+        <!-- 3. SpeedBackup Signature Lightning Bolt Strike -->
+        <group
+            android:name="bolt_group"
+            android:pivotX="272"
+            android:pivotY="248"
+            android:scaleX="0.72"
+            android:scaleY="0.72"
+            android:translateX="18"
+            android:translateY="-44">
+            <path
+                android:name="bolt_path"
+                android:fillAlpha="0"
+                android:fillColor="#C6F432"
+                android:strokeColor="#000B111C"
+                android:strokeLineJoin="round"
+                android:strokeWidth="16"
+                android:pathData="M300,96 L204,274 H262 L232,420 L340,226 H280 Z" />
+        </group>
+    </group>
+</vector>

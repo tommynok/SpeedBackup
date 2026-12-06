@@ -12,6 +12,24 @@ const HEADER: &str = "#schema\tspeedbackup.tar_source.v1";
 fn bad(s: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, s)
 }
+// Keep UTF-8 names readable while preventing forged log lines.
+fn diagnostic_path(path: &[u8]) -> String {
+    match std::str::from_utf8(path) {
+        Ok(value) => format!("{value:?}"),
+        Err(_) => format!("b\"{}\"", path.escape_ascii()),
+    }
+}
+#[derive(Debug)]
+struct RejectedMember(String);
+impl std::fmt::Display for RejectedMember {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(&self.0) }
+}
+impl std::error::Error for RejectedMember {}
+
+fn path_error(error: io::Error, expected: Option<&str>, path: &[u8], link: Option<&[u8]>) -> io::Error {
+    let target = link.map(|v| format!(" target={}", diagnostic_path(v))).unwrap_or_default();
+    io::Error::new(io::ErrorKind::InvalidData, RejectedMember(format!("{error} expected={:?} member={}{target}", expected.unwrap_or(""), diagnostic_path(path))))
+}
 fn bytes(s: &str) -> io::Result<Vec<u8>> {
     if s == "-" {
         return Ok(Vec::new());
@@ -191,7 +209,7 @@ fn matches_source(
 }
 fn transfer(
     r: &mut impl Read,
-    w: &mut impl Write,
+    w: &mut (impl Write + ?Sized),
     mut count: u64,
     capture: bool,
     buf: &mut [u8; 65536],
@@ -249,11 +267,72 @@ fn capture(r: &mut impl Read, w: &mut impl Write) -> io::Result<(BTreeMap<Vec<u8
     capture_scoped(r, w, None)
 }
 /// Returns unique final member facts and the count of unsupported metadata fields.
+#[cfg(test)]
 fn capture_scoped(
     r: &mut impl Read,
     w: &mut impl Write,
     expected: Option<&str>,
 ) -> io::Result<(BTreeMap<Vec<u8>, Member>, usize)> {
+    capture_stream(r, w, expected, false, copy_member)
+}
+
+fn copy_member(r: &mut impl Read, w: &mut impl Write, size: u64, buf: &mut [u8; 65536]) -> io::Result<()> {
+    transfer(r, w, size, false, buf).map(|_| ())
+}
+
+// Only the already validated member body may bypass userspace. Drain read-ahead
+// and flush preceding headers before using the underlying pipe descriptors.
+fn pipe_member(
+    r: &mut io::BufReader<fs::File>,
+    w: &mut io::BufWriter<fs::File>,
+    mut left: u64,
+    buf: &mut [u8; 65536],
+) -> io::Result<()> {
+    use std::io::BufRead;
+    use std::os::fd::AsRawFd;
+    if left < 131072 || left <= r.buffer().len() as u64 {
+        return copy_member(r, w, left, buf);
+    }
+    let buffered = r.buffer().len();
+    w.write_all(r.buffer())?;
+    r.consume(buffered);
+    left -= buffered as u64;
+    w.flush()?;
+    unsafe extern "C" {
+        fn splice(src: i32, src_off: *mut i64, dst: i32, dst_off: *mut i64, len: usize, flags: u32) -> isize;
+    }
+    while left > 0 {
+        // Null offsets advance the same descriptors used by the buffered I/O.
+        let n = unsafe {
+            splice(r.get_ref().as_raw_fd(), std::ptr::null_mut(),
+                   w.get_ref().as_raw_fd(), std::ptr::null_mut(), left.min(1048576) as usize, 0)
+        };
+        if n == 0 { return Err(io::ErrorKind::UnexpectedEof.into()); }
+        if n < 0 {
+            let e = io::Error::last_os_error();
+            if e.kind() == io::ErrorKind::Interrupted { continue; }
+            // FUSE and some Android kernels lack splice support.
+            if matches!(e.raw_os_error(), Some(1 | 22 | 38 | 95)) {
+                return copy_member(r, w, left, buf);
+            }
+            return Err(e);
+        }
+        left -= n as u64;
+    }
+    Ok(())
+}
+
+// Withhold metadata until a real package member passes the normal scope checks.
+// The shell consumes exactly one control line before handing the pipe to tar.
+fn capture_stream<R: Read, W: Write>(
+    r: &mut R,
+    w: &mut W,
+    expected: Option<&str>,
+    gated: bool,
+    body: fn(&mut R, &mut W, u64, &mut [u8; 65536]) -> io::Result<()>,
+) -> io::Result<(BTreeMap<Vec<u8>, Member>, usize)> {
+    let mut pending = gated.then(Vec::new);
+    const PREFIX_LIMIT: usize = 4 * 1024 * 1024;
     let mut members = BTreeMap::new();
     let mut global = BTreeMap::new();
     let mut local = BTreeMap::new();
@@ -265,6 +344,9 @@ fn capture_scoped(
         let mut h = [0u8; 512];
         r.read_exact(&mut h)?;
         if h.iter().all(|b| *b == 0) {
+            if pending.is_some() {
+                return Err(path_error(bad("missing package member"), expected, b"", None));
+            }
             w.write_all(&h)?;
             r.read_exact(&mut h)?;
             if h.iter().any(|b| *b != 0) {
@@ -304,9 +386,17 @@ fn capture_scoped(
         let rawsize = number(&h[124..136])?;
         let kind = if h[156] == 0 { b'0' } else { h[156] };
         if matches!(kind, b'L' | b'K' | b'x' | b'g') {
-            w.write_all(&h)?;
-            let d = transfer(r, w, rawsize, true, &mut buf)?;
-            transfer(r, w, (512 - rawsize % 512) % 512, false, &mut buf)?;
+            let sink: &mut dyn Write = if let Some(buf) = pending.as_mut() {
+                if rawsize > 1024 * 1024 || buf.len() + 512 + (rawsize as usize).next_multiple_of(512) > PREFIX_LIMIT {
+                    return Err(bad("oversized tar preamble"));
+                }
+                buf
+            } else {
+                w
+            };
+            sink.write_all(&h)?;
+            let d = transfer(r, sink, rawsize, true, &mut buf)?;
+            transfer(r, sink, (512 - rawsize % 512) % 512, false, &mut buf)?;
             match kind {
                 b'L' => longname = Some(cstr(&d)),
                 b'K' => longlink = Some(cstr(&d)),
@@ -367,21 +457,41 @@ fn capture_scoped(
                 }
             }
         }
-        m.path = clean(&m.path)?;
+        m.path = clean(&m.path).map_err(|e| path_error(e, expected, &m.path, None))?;
         if kind == b'1' {
-            m.link = clean(&m.link)?;
+            m.link = clean(&m.link).map_err(|e| path_error(e, expected, &m.path, Some(&m.link)))?;
         }
         if m.path.is_empty() && kind != b'5' {
-            return Err(bad("non-directory archive root"));
+            return Err(path_error(bad("non-directory archive root"), expected, &m.path, None));
         }
-        if let Some(expected) = expected { check_member_scope(&m, expected, &members)?; }
+        if let Some(top) = expected {
+            check_member_scope(&m, top, &members).map_err(|e| path_error(e, expected, &m.path,
+                (m.kind == b'1').then_some(m.link.as_slice())))?;
+        }
+        if let Some(mut prefix) = pending.take() {
+            if m.path.is_empty() {
+                if m.size != 0 || prefix.len() + h.len() > PREFIX_LIMIT {
+                    return Err(bad("invalid tar root preamble"));
+                }
+                prefix.extend_from_slice(&h);
+                pending = Some(prefix);
+                members.insert(m.path.clone(), m);
+                continue;
+            }
+            if !m.path.contains(&b'/') && kind != b'5' {
+                return Err(path_error(bad("package root is not a directory"), expected, &m.path, None));
+            }
+            w.write_all(b"SB-PACKAGE-OK\n")?;
+            w.flush()?;
+            w.write_all(&prefix)?;
+        }
         w.write_all(&h)?;
-        transfer(r, w, m.size, false, &mut buf)?;
+        body(r, w, m.size, &mut buf)?;
         transfer(r, w, (512 - m.size % 512) % 512, false, &mut buf)?;
         members.insert(m.path.clone(), m);
     }
 }
-pub fn capture_command(prefix: &str, expected: &str) -> i32 {
+pub fn capture_command(prefix: &str, expected: &str, gated: bool) -> i32 {
     let run = || -> io::Result<()> {
         let marker = format!("{prefix}.source");
         match fs::remove_file(&marker) {
@@ -389,11 +499,28 @@ pub fn capture_command(prefix: &str, expected: &str) -> i32 {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
-        let (rows, limited) = capture_scoped(
-            &mut io::stdin().lock(),
-            &mut io::BufWriter::with_capacity(131072, io::stdout().lock()),
-            Some(expected),
-        )?;
+        let (rows, limited) = if gated {
+            use std::os::fd::{AsFd, AsRawFd};
+            let input = fs::File::from(io::stdin().as_fd().try_clone_to_owned()?);
+            let output = fs::File::from(io::stdout().as_fd().try_clone_to_owned()?);
+            // Best effort only. Regular files and restricted kernels retain their defaults.
+            unsafe extern "C" { fn fcntl(fd: i32, cmd: i32, ...) -> i32; }
+            const F_SETPIPE_SZ: i32 = 1031;
+            for fd in [input.as_raw_fd(), output.as_raw_fd()] {
+                unsafe { fcntl(fd, F_SETPIPE_SZ, 1048576i32); }
+            }
+            capture_stream(
+                &mut io::BufReader::with_capacity(65536, input),
+                &mut io::BufWriter::with_capacity(131072, output),
+                Some(expected), true, pipe_member,
+            )?
+        } else {
+            capture_stream(
+                &mut io::stdin().lock(),
+                &mut io::BufWriter::with_capacity(131072, io::stdout().lock()),
+                Some(expected), false, copy_member,
+            )?
+        };
         let mut out = io::BufWriter::new(fs::File::create(format!("{prefix}.manifest.tmp"))?);
         writeln!(out, "{HEADER}")?;
         for m in rows.values() {
@@ -419,7 +546,13 @@ pub fn capture_command(prefix: &str, expected: &str) -> i32 {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("tar source: {e}");
-            2
+            match e.kind() {
+                io::ErrorKind::InvalidData if e.get_ref().is_some_and(|e| e.is::<RejectedMember>()) => 65,
+                io::ErrorKind::InvalidData => 66,
+                io::ErrorKind::UnexpectedEof => 66,
+                io::ErrorKind::BrokenPipe => 141,
+                _ => 2,
+            }
         }
     }
 }
@@ -639,6 +772,36 @@ pub fn verify_command(root: &str, prefix: &str, mode: &str, owner: &str, mtime: 
 mod tests {
     use super::*;
     #[test]
+    fn package_gate_releases_only_after_scoped_member() {
+        for name in [b"other/file".as_slice(), b"./", b"pkg/file"] {
+            let kind = if name == b"./" { b'5' } else { b'0' };
+            let mut a = archive(name, kind, b"", b"");
+            a.resize(a.len() + 1024, 0);
+            let mut out = Vec::new();
+            let result = capture_stream(&mut a.as_slice(), &mut out, Some("pkg"), true, copy_member);
+            if name == b"pkg/file" {
+                assert!(result.is_ok());
+                assert_eq!(out.strip_prefix(b"SB-PACKAGE-OK\n"), Some(a.as_slice()));
+            } else {
+                assert!(result.is_err());
+                assert!(out.is_empty());
+            }
+        }
+    }
+    #[test]
+    fn gate_uses_effective_name_and_forwards_the_original_preamble() {
+        for (kind, data) in [(b'L', b"pkg/file\0".as_slice()), (b'x', b"17 path=pkg/file\n".as_slice())] {
+            let mut a = archive(b"./", b'5', b"", b"");
+            a.extend(archive(b"extension", kind, data, b""));
+            a.extend(archive(b"placeholder", b'0', b"bytes", b""));
+            a.resize(a.len() + 1024, 0);
+            let mut out = Vec::new();
+            assert!(capture_stream(&mut a.as_slice(), &mut out, Some("pkg"), true, copy_member).is_ok());
+            assert_eq!(out.strip_prefix(b"SB-PACKAGE-OK\n"), Some(a.as_slice()));
+        }
+    }
+
+    #[test]
     fn expected_top_rejects_siblings_and_escaping_links() {
         for (name, kind, link) in [
             (b"other/file".as_slice(), b'0', b"".as_slice()),
@@ -646,7 +809,12 @@ mod tests {
         ] {
             let a = archive(name, kind, b"", link);
             let mut out = Vec::new();
-            assert!(capture_scoped(&mut a.as_slice(), &mut out, Some("pkg")).is_err());
+            let err = capture_scoped(&mut a.as_slice(), &mut out, Some("pkg")).err().expect("rejected");
+            assert!(err.get_ref().is_some_and(|e| e.is::<RejectedMember>()));
+            let message = err.to_string();
+            assert!(message.contains("expected=\"pkg\""));
+            assert!(message.contains(&format!("member={}", diagnostic_path(name))));
+            if kind == b'1' { assert!(message.contains(&format!("target={}", diagnostic_path(link)))); }
             assert!(out.is_empty());
         }
         for target in [b"../other/file".as_slice(), b"/data/data/com.termux/files/usr"] {

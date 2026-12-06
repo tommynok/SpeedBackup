@@ -183,7 +183,7 @@ fn connection_from_text(text: &str) -> io::Result<(String, String, bool)> {
         map.get("remote_address_mode").is_some_and(|v|v=="auto"),
     ))
 }
-fn usable_lan(name: &str, up: bool, loopback: bool, p2p: bool) -> bool {
+pub(crate) fn usable_lan(name: &str, up: bool, loopback: bool, p2p: bool) -> bool {
     up && !loopback && !p2p && !["rmnet","r_rmnet","ccmni","pdp","wwan","clat","v4-","dummy","ifb","tun","gre","erspan","ip_vti","ip6_vti","sit","ip6tnl","ip6gre","veth","p2p","wifi-aware"].iter().any(|prefix|name.starts_with(prefix))
 }
 fn local_network_available() -> bool {
@@ -251,6 +251,10 @@ fn route_key(conf: &Path) -> Option<String> {
     let (host, _) = super::remote_control::endpoint(protocol, url).ok()?;
     // Numeric endpoints need no DNS request. Hostnames invalidate conservatively.
     host.parse::<std::net::IpAddr>().ok()?;
+    numeric_route_key(&host)
+}
+pub(crate) fn numeric_route_key(host: &str) -> Option<String> {
+    let _ = host.parse::<std::net::IpAddr>().ok()?;
     use std::process::{Command,Stdio};
     let mut child=super::command_lifecycle::OwnedChild::spawn(Command::new("/system/bin/ip")
         .args(["route","get",&host]).stdout(Stdio::piped()).stderr(Stdio::null())).ok()?;

@@ -73,7 +73,7 @@ internal class NativeSelection(private val context:android.content.Context) {
         synchronized(prefs){
             if(prefs.getString("owner",null)!=memoryOwner || prefs.getString("sourceRevision",null)!=sourceRevision)return
             val edits=prefs.edit()
-            for(row in rows)if(!row.optBoolean("removed")){
+            for(row in rows)if(!row.optBoolean("removed")&&!row.optBoolean("missingMetadata")){
                 val value=if(!row.getBoolean("selected"))0 else if(row.getBoolean("apk"))2 else 1
                 edits.putInt(memoryKey(row),value)
             }
@@ -111,7 +111,7 @@ internal class NativeSelection(private val context:android.content.Context) {
                 edits.putString("sourceRevision",revision).putString("owner",memoryOwner).apply()
             }
         }
-        memory?.let{prefs->for(row in apps)if(!row.optBoolean("removed")){
+        memory?.let{prefs->for(row in apps)if(!row.optBoolean("removed")&&!row.optBoolean("missingMetadata")){
             val choice=prefs.getInt(memoryKey(row),-1)
             if(choice in 0..2)row.put("selected",choice!=0).put("apk",choice==2&&(!singleChoice||row.optBoolean("apkSupported")))
         }}
@@ -119,7 +119,7 @@ internal class NativeSelection(private val context:android.content.Context) {
         saved.takeIf{it.optString("sourceRevision")==sourceRevision && sourceRevision.isNotEmpty()}?.optJSONArray("choices")?.let{rows->for(i in 0 until rows.length()){
             val row=rows.optJSONArray(i)?:continue
             if(row.length()!=3||row.opt(1) !is Boolean||row.opt(2) !is Boolean)continue
-            byId[row.optString(0)]?.takeUnless{it.optBoolean("removed")}?.let{it.put("selected",row.getBoolean(1));it.put("apk",(!singleChoice||it.optBoolean("apkSupported"))&&row.getBoolean(2))}
+            byId[row.optString(0)]?.takeUnless{it.optBoolean("removed")||it.optBoolean("missingMetadata")}?.let{it.put("selected",row.getBoolean(1));it.put("apk",(!singleChoice||it.optBoolean("apkSupported"))&&row.getBoolean(2))}
         }}
     }
     fun sortByDisplayName() {

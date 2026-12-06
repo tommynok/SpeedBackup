@@ -254,7 +254,12 @@ object WebDavUtil {
             }
         }
 
+        private var attachedNs = 0L
+        private var sourceIp: String? = null
+
         fun attachSocket(socket: Socket) {
+            attachedNs = System.nanoTime()
+            sourceIp = runCatching { socket.localAddress.hostAddress }.getOrNull()
             activeSocket.set(socket)
         }
 
@@ -403,6 +408,48 @@ object WebDavUtil {
             infoLog("$event tag=$tag kind=$kind rel=$relPath target=$targetRel mode=$modeName server=$serverKind http=$httpCode sentBytes=$total sentMiB=${formatMiB(total)} elapsedMs=$elapsedMs bodyMs=$bodyMs postBodyMs=$postBodyMs clientBodyComplete=${if (bodyAt > 0L) 1 else 0} responseConfirmed=1 remoteCommit=${if (ok) "server-confirmed" else "not-confirmed"} completionSemantics=put_response_plus_optional_publish speedKiBps=$speedKib")
         }
 
+        // Read the private kernel ring only after an unsuccessful PUT. A pooled
+        // socket may predate this request, so match its endpoints and time window.
+        private fun tcpEvidence(): String = runCatching {
+            val id = System.getenv("WEBDAV_TCP_ID") ?: return "unknown"
+            if (!id.matches(Regex("sb_[0-9]+_[0-9]+"))) return "unknown"
+            val socket = activeSocket.get() ?: return "unknown"
+            val peer = socket.inetAddress?.hostAddress ?: return "unknown"
+            val port = socket.localPort
+            if (port <= 0 || ':' in peer || attachedNs <= 0L) return "unknown"
+            val end = System.nanoTime()
+            val time = Regex("""\s(\d+)\.(\d+): (?:inet_sock_set_state|tcp_receive_reset|tcp_send_reset):""")
+            var closedNs = 0L
+            val remotePort = socket.port
+            fun endpoint(line: String, field: String, ip: String, p: Int) =
+                " $field=$ip:$p " in line || " $field=[::ffff:$ip]:$p " in line
+            val local = sourceIp ?: return "unknown"
+            File("/sys/kernel/tracing/instances/$id/trace").bufferedReader().useLines { lines ->
+                for (line in lines) {
+                    val split = " sport=$port " in line && " dport=$remotePort " in line &&
+                        " daddr=$peer " in line && " saddr=$local " in line
+                    if (!split && !(endpoint(line, "src", local, port) &&
+                            endpoint(line, "dest", peer, remotePort))) continue
+                    val stamp = time.find(line)?.groupValues ?: continue
+                    val ns = stamp[1].toLong() * 1000000000L + stamp[2].take(9).padEnd(9, '0').toLong()
+                    if (ns < attachedNs || ns > end) continue
+                    // Some kernels emit the local RST immediately after TCP_CLOSE.
+                    if (closedNs != 0L) {
+                        if (ns - closedNs in 0L..5_000_000L && " tcp_send_reset:" in line) return "tx_rst"
+                        return "unknown"
+                    }
+                    when {
+                        " tcp_receive_reset:" in line -> return "rx_rst"
+                        " tcp_send_reset:" in line -> return "tx_rst"
+                        "newstate=TCP_CLOSE_WAIT" in line -> return "rx_fin"
+                        "newstate=TCP_FIN_WAIT1" in line -> return "local_close"
+                        "newstate=TCP_CLOSE" in line -> closedNs = ns
+                    }
+                }
+                "unknown"
+            }
+        }.getOrDefault("unknown")
+
         fun fail(e: Throwable) {
             if (!done.compareAndSet(false, true)) return
             val effective = abortCause.get() ?: e
@@ -416,7 +463,7 @@ object WebDavUtil {
             val message = (effective.message ?: "").replace('\n', ' ').replace('\r', ' ').take(180)
             val baseKind = classifyStreamError(effective)
             val failureKind = if (bodyAt > 0L && baseKind == "server_timeout") "post_body_timeout" else baseKind
-            infoLog("WEBDAV_STREAM_FAIL tag=$tag kind=$failureKind rel=$relPath target=$targetRel mode=$modeName server=$serverKind http=0 sentBytes=$total sentMiB=${formatMiB(total)} elapsedMs=$elapsedMs bodyMs=$bodyMs postBodyMs=$postBodyMs clientBodyComplete=${if (bodyAt > 0L) 1 else 0} responseConfirmed=0 remoteCommit=unknown completionSemantics=no_http_terminal_response speedKiBps=$speedKib error=${effective.javaClass.simpleName} message=$message")
+            infoLog("WEBDAV_STREAM_FAIL tag=$tag kind=$failureKind tcpFirst=${tcpEvidence()} rel=$relPath target=$targetRel mode=$modeName server=$serverKind http=0 sentBytes=$total sentMiB=${formatMiB(total)} elapsedMs=$elapsedMs bodyMs=$bodyMs postBodyMs=$postBodyMs clientBodyComplete=${if (bodyAt > 0L) 1 else 0} responseConfirmed=0 remoteCommit=unknown completionSemantics=no_http_terminal_response speedKiBps=$speedKib error=${effective.javaClass.simpleName} message=$message")
         }
     }
 

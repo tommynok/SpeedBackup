@@ -38,8 +38,12 @@ import org.json.JSONObject
     fun tr(text: String) = NativeCatalog.get(context).text(text, language)
     fun color(key: String) = Color(model.getLong(key).toInt())
     val user = android.os.Process.myUid() / 100000
-    val target = remember(manager) { manager ?: SuManager.onlyInstalledManager(context.packageManager) }
-    val managerIntent = remember(target) { target?.pkg?.let(context.packageManager::getLaunchIntentForPackage) }
+    val launchTarget = remember(context, manager) {
+        if (manager == null) SuManager.onlyLaunchableManager(context.packageManager)
+        else manager.pkg?.let(context.packageManager::getLaunchIntentForPackage)?.let { manager to it }
+    }
+    val target = launchTarget?.first
+    val managerIntent = launchTarget?.second
     val users = remember(user) { Intent("android.settings.USER_SETTINGS").takeIf {
         user != 0 && it.resolveActivity(context.packageManager) != null
     } }

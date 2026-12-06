@@ -148,6 +148,38 @@ fn open_root_at(path: &Path, stage: &mut &'static str, primary: Option<(&Path, &
     }
     Ok(dir)
 }
+// Use the Android backing mount for transactions where the public FUSE view
+// cannot provide atomic no-replace moves. Prove both views address the same
+// directory before selecting it; never infer identity from the spelling alone.
+fn backing_candidate(public: &Path) -> Option<PathBuf> {
+    let mut parts = public.strip_prefix("/storage").ok()?.components();
+    let Component::Normal(volume) = parts.next()? else { return None };
+    if volume == "emulated" {
+        let Component::Normal(user) = parts.next()? else { return None };
+        let user = user.to_str()?;
+        if user.is_empty() || !user.bytes().all(|b| b.is_ascii_digit()) { return None; }
+        Some(Path::new("/data/media").join(user).join(parts.as_path()))
+    } else {
+        let volume = volume.to_str()?;
+        if !volume.contains('-') || !volume.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') { return None; }
+        Some(Path::new("/mnt/media_rw").join(volume).join(parts.as_path()))
+    }
+}
+fn same_storage_view(public: &File, backing: &File) -> io::Result<bool> {
+    let mut nonce = [0; 32];
+    File::open("/dev/urandom")?.read_exact(&mut nonce)?;
+    let name = format!(".speedbackup-view-{:032x}", u128::from_ne_bytes(nonce[..16].try_into().unwrap()));
+    let path = fd_path(public).join(&name);
+    let mut probe = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path)?;
+    let result = (|| -> io::Result<bool> {
+        probe.write_all(&nonce[16..])?;
+        probe.sync_all()?;
+        Ok(bounded(&fd_path(backing).join(name), 16)? == nonce[16..])
+    })();
+    if id(&probe.metadata()?) != id(&fs::symlink_metadata(&path)?) { return Err(fail("storage probe replaced")); }
+    fs::remove_file(&path)?;
+    result
+}
 fn verify_primary_directory(candidate: &fs::Metadata, trusted: &fs::Metadata) -> io::Result<()> {
     if candidate.is_dir() && trusted.is_dir() && (candidate.dev(), candidate.ino()) == (trusted.dev(), trusted.ino()) {
         Ok(())
@@ -243,6 +275,17 @@ fn plan_at(root: &Path, work: &Path, stage: &mut &'static str, index: &mut Optio
         let opened = open_root_at(&target, stage, None)?;
         (target, opened, None)
     };
+    let mut public_view = None;
+    let (root, opened) = match backing_candidate(&root).and_then(|p| {
+        let fd = open_root_at(&p, &mut "ROOT_BACKING", None).ok()?;
+        Some((p, fd))
+    }) {
+        Some((path, fd)) if same_storage_view(&opened, &fd)? => {
+            public_view = Some(json!({"path":root,"id":id(&opened.metadata()?)}));
+            (path, fd)
+        }
+        _ => (root, opened),
+    };
     let base = fd_path(&opened);
     let mut apps = Map::new();
     let mut owners = Map::new();
@@ -334,6 +377,7 @@ fn plan_at(root: &Path, work: &Path, stage: &mut &'static str, index: &mut Optio
     let root_id = id(&opened.metadata()?);
     *stage = "SNAPSHOT_SERIALIZE";
     let mut snapshot = json!({"root":root,"id":root_id,"apps":apps,"owners":owners,"indexes":indexes});
+    if let Some(view) = public_view { snapshot["publicView"] = view; }
     if let Some(primary_id) = primary_id { snapshot["primaryStorageId"] = primary_id; }
     let snapshot = serde_json::to_vec(&snapshot)?;
     *stage = "SNAPSHOT_WRITE";
@@ -421,6 +465,13 @@ fn snapshot_root(snap: &Value) -> io::Result<File> {
     let root = open_root_at(Path::new(name), &mut stage, None)?;
     if id(&root.metadata()?) != snap["id"] {
         return Err(fail("backup root was replaced"));
+    }
+    if let Some(view) = snap.get("publicView") {
+        let path = view["path"].as_str().ok_or_else(|| fail("missing public storage path"))?;
+        let public = open_root_at(Path::new(path), &mut stage, None)?;
+        if id(&public.metadata()?) != view["id"] || !same_storage_view(&public, &root)? {
+            return Err(fail("shared storage mapping changed"));
+        }
     }
     Ok(root)
 }

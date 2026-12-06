@@ -814,6 +814,7 @@ internal fun validateNativeMenu(menu:JSONObject?) {
                             choiceLabel.contains("完整性")||choiceLabel.contains("檢查")||choiceLabel.contains("检查") -> "action-check"
                             choiceLabel.contains("壓縮")||choiceLabel.contains("压缩") -> "action-zip"
                             choiceLabel.contains("網路")||choiceLabel.contains("网络")||choiceLabel.contains("連線")||choiceLabel.contains("连接") -> "remote_type"
+                            choiceLabel.contains("排程") -> "schedule"
                             choiceLabel.contains("恢復")||choiceLabel.contains("恢复")||choiceLabel.contains("還原")||choiceLabel.contains("还原") -> "restore"
                             choiceLabel.contains("備份")||choiceLabel.contains("备份") -> "backup"
                             else -> "tools"
@@ -846,6 +847,7 @@ internal fun validateNativeMenu(menu:JSONObject?) {
                         choiceLabel.contains("重生") -> NativeLanguage.text(feedbackContext,"保留體積、版本、時間與 SSAID 重建索引")
                         choiceLabel.contains("轉換")||choiceLabel.contains("转换") -> NativeLanguage.text(feedbackContext,"切換包名與應用名稱備份資料夾命名格式")
                         choiceLabel.contains("停止執行")||choiceLabel.contains("停止执行")||choiceLabel.contains("殺死")||choiceLabel.contains("杀死") -> NativeLanguage.text(feedbackContext,"安全中止背景執行中的工作並釋放鎖定")
+                        choiceLabel.contains("排程") -> NativeLanguage.text(feedbackContext,"每日定時自動背景備份，不需手動操作")
                         choiceLabel=="工具" -> NativeLanguage.text(feedbackContext,"壓縮檔完整性檢查與維護功能")
                         else -> ""
                     }

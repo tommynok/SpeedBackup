@@ -73,6 +73,8 @@ pub(super) struct ConsoleProgress {
     pub speed: String,
     pub size: String,
     pub icon_b64: String,
+    icon_user: Option<u32>,
+    pub(super) icon_revision:u64,
     pub fallback_overall: Option<u32>,
 
     // Backup byte-accurate estimator (ARCHIVE_PLAN + ARCHIVE_ENTRY + live tar)
@@ -138,6 +140,8 @@ impl Default for ConsoleProgress {
             speed: String::new(),
             size: String::new(),
             icon_b64: String::new(),
+            icon_user: None,
+            icon_revision:0,
             fallback_overall: None,
             b_start: 0.0,
             b_last_event: 0.0,
@@ -300,7 +304,9 @@ pub(super) fn proc_uptime_secs() -> f64 {
 
 impl ConsoleProgress {
     pub(super) fn reset(&mut self) {
+        let revision=self.icon_revision.wrapping_add(1);
         *self = Self::default();
+        self.icon_revision=revision;
     }
 
     fn clear_backup_active(&mut self) {
@@ -308,6 +314,14 @@ impl ConsoleProgress {
         self.b_live = 0.0;
         self.b_prev_frame = None;
         self.b_last_frame_at = 0.0;
+    }
+
+    fn set_icon(&mut self, icon:&str){
+        if self.icon_b64!=icon{
+            self.icon_b64.clear();
+            self.icon_b64.push_str(icon);
+            self.icon_revision=self.icon_revision.wrapping_add(1);
+        }
     }
 
     fn reset_backup(&mut self) {
@@ -394,7 +408,11 @@ impl ConsoleProgress {
     pub(super) fn ingest_line(&mut self, line: &str, now: f64) {
         if let Some(rest) = line.strip_prefix("WEBUI_EVENT ") {
             if let Some(fields) = rest.strip_prefix("LOCAL_WORKER\t") {
-                self.worker_event(fields);
+                if let Some((old,user))=fields.rsplit_once('\t').filter(|(old,_)|old.split('\t').count()==9){
+                    self.icon_user=user.parse::<u32>().ok().filter(|u|*u<=99999);
+                    self.worker_event(old);
+                }else{self.worker_event(fields);}
+
             } else if let Some(op) = rest.strip_prefix("LOCAL_WORKERS_END\t") {
                 self.workers.retain(|w| w.op != op);
             } else if let Some(body) = rest.strip_prefix("LOCAL_RESTORE_COUNT\t") {
@@ -407,7 +425,7 @@ impl ConsoleProgress {
                 self.kind = "restore_app".into();
                 self.app = "恢復".into();
                 self.pkg.clear();
-                self.icon_b64.clear();
+                self.set_icon("");
                 self.speed.clear();
                 self.size.clear();
                 self.count = format!("{done}/{total}");
@@ -542,6 +560,7 @@ impl ConsoleProgress {
             } else if let Some(body) = rest.strip_prefix("OVERLAY_ITEM\t") {
                 let f: Vec<&str> = body.split('\t').collect();
                 if f.len() >= 4 {
+                    self.icon_user=f.get(4).and_then(|s|s.parse::<u32>().ok()).filter(|u|*u<=99999);
                     if self.parallel_restore_done.is_some() && f[0] == "restore_app" { return; }
                     self.kind = if f[0].is_empty() { "app".into() } else { f[0].into() };
                     let cnt = f[1];
@@ -550,7 +569,7 @@ impl ConsoleProgress {
                     if !lbl.is_empty() {
                         self.app = lbl.into();
                     }
-                    self.icon_b64.clear();
+                    self.set_icon("");
                     self.speed.clear();
                     self.size.clear();
                     if self.kind == "app" {
@@ -621,8 +640,8 @@ impl ConsoleProgress {
             } else if let Some(body) = rest.strip_prefix("OVERLAY_ICON\t") {
                 if let Some((pkg, b64)) = body.split_once('\t') {
                     if !(self.parallel_restore_done.is_some() && self.kind == "restore_app")
-                        && b64.len() <= 65536 && (self.pkg.is_empty() || self.pkg == pkg) {
-                        self.icon_b64 = b64.into();
+                        && b64.len() <= 65536 && !self.pkg.is_empty() && self.pkg == pkg {
+                        self.set_icon(b64);
                     }
                 }
             }
@@ -1140,14 +1159,16 @@ impl ConsoleProgress {
         let active = self.has_activity() || !self.workers.is_empty();
         let pct_str = pct.map(|v| v.to_string()).unwrap_or_else(|| "null".into());
         let eta_str = eta.map(|v| v.to_string()).unwrap_or_else(|| "null".into());
-        let icon_field = if include_icon && !self.icon_b64.is_empty() {
+        let icon_revision=self.icon_revision;
+        let icon_user=self.icon_user.map_or(-1,i64::from);
+        let icon_field = if include_icon {
             format!(",\"icon\":{}", json_str(&self.icon_b64))
         } else {
             String::new()
         };
         let workers = self.workers.iter().map(WorkerProgress::json).collect::<Vec<_>>().join(",");
         format!(
-            "{{\"active\":{active},\"kind\":{},\"pkg\":{},\"app\":{},\"count\":{},\"pct\":{pct_str},\"etaSec\":{eta_str},\"speed\":{},\"size\":{},\"workers\":[{workers}]{icon_field}}}",
+            "{{\"active\":{active},\"iconUser\":{icon_user},\"iconRevision\":{icon_revision},\"kind\":{},\"pkg\":{},\"app\":{},\"count\":{},\"pct\":{pct_str},\"etaSec\":{eta_str},\"speed\":{},\"size\":{},\"workers\":[{workers}]{icon_field}}}",
             json_str(&self.kind),
             json_str(&self.pkg),
             json_str(&self.app),
@@ -1161,6 +1182,23 @@ impl ConsoleProgress {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlay_icon_is_bound_to_target_user_and_item(){
+        let mut p=ConsoleProgress::default();
+        p.ingest_line("WEBUI_EVENT OVERLAY_ITEM\trestore_app\t1/2\tcom.example.a\tA\t10",1.0);
+        p.ingest_line("WEBUI_EVENT OVERLAY_ICON\tcom.example.a\tfirst",1.0);
+        assert!(p.snapshot_json(1.0,true).contains("\"iconUser\":10"));
+        assert!(p.snapshot_json(1.0,true).contains("\"icon\":\"first\""));
+        let rev=p.icon_revision;
+        assert!(!p.snapshot_json(1.0,false).contains("\"icon\":"));
+        p.ingest_line("WEBUI_EVENT OVERLAY_ITEM\trestore_app\t2/2\tcom.example.b\tB\t0",2.0);
+        p.ingest_line("WEBUI_EVENT OVERLAY_ICON\tcom.example.a\tlate",2.0);
+        assert!(p.icon_revision>rev && p.icon_b64.is_empty());
+        p.ingest_line("WEBUI_EVENT LOCAL_WORKER\tbackup\t1\tcom.example.a\tA\tapk\tstart\t-\t-\t-\t10",3.0);
+        assert_eq!(p.workers.len(),1);
+        assert_eq!(p.icon_user,Some(10));
+    }
 
     #[test]
     fn restore_plan_subitem_and_adaptive_tail() {

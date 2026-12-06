@@ -135,11 +135,7 @@ internal class NativeEditorPage(private val session:NativeSession,private val co
     private var initialDiscoveryPending=false
     private fun openDiscovery(){
         if(!lanAvailable){session.status=networkMessage;session.emit();return}
-        val protocol=when(settings[panel]?.firstOrNull{it.optString("key")=="remote_type"}?.optString("value")){
-            "smb" -> "SMB"
-            "webdav" -> "WebDAV"
-            else -> ""
-        }
+        val protocol=NativeDiscovery.normalizeProtocol(settings[panel]?.firstOrNull{it.optString("key")=="remote_type"}?.optString("value"))
         silentDiscovery=false;discoveryLogin=null;discovery?.close();c.forgetPrefix("discovery:")
         discovery=NativeDiscovery(session,protocol)
         discovery?.start(fresh=true)
@@ -222,12 +218,12 @@ internal class NativeEditorPage(private val session:NativeSession,private val co
     }
     private fun discoveryScreen():JSONObject {
         val scan=discovery!!
-        val endpoints=scan.endpoints
+        val endpoints=scan.matchedEndpoints(includeCandidates=true)
         val rows=endpoints.mapIndexed { index, endpoint ->
             c.group("discovery:result:${endpoint.url}","setting",listOf(c.button("discovery:select:${endpoint.url}","選擇此地址",scan.resolving||!lanAvailable){
                 if(!lanAvailable||discovery!==scan||scan.endpoints.none{it.url==endpoint.url})return@button
                 val fields=settings.getValue(panel)
-                val prefix=if(endpoint.type=="SMB")"smb" else "webdav"
+                val prefix=NativeDiscovery.protocolKey(endpoint.type)
                 fun value(key:String)=fields.firstOrNull{it.optString("key")==key}?.optString("value").orEmpty()
                 val entered=scan.credentialsFor(endpoint)
                 val savedEndpoint=endpoint.url==value("${prefix}_url")
@@ -235,7 +231,7 @@ internal class NativeEditorPage(private val session:NativeSession,private val co
                 val password=entered?.password?:if(savedEndpoint)value("${prefix}_remote_pass") else ""
                 if(user.isEmpty()||password.isEmpty())requestDiscoveryLogin(endpoint,"請輸入此設備的登入帳密；若服務允許匿名存取，可留空後驗證。",user,password)
                 else resolveDiscovery(scan,endpoint,user,password)
-            }.put("navigation",true)),endpoint.title).put("iconKey",if(endpoint.type=="SMB")"smb_url" else "webdav_url").put("detail",endpoint.url).put("translateDetail",false).put("first",index==0).put("last",index==endpoints.lastIndex)
+            }.put("navigation",true)),endpoint.title).put("iconKey",NativeDiscovery.iconKey(endpoint.type)).put("detail",endpoint.url).put("translateDetail",false).put("first",index==0).put("last",index==endpoints.lastIndex)
         }
         return c.screen("editor:discovery","自動發現電腦／NAS",
             listOf(c.node("discovery:status",if(scan.running||scan.resolving)"loading" else "text",scan.message))+
@@ -295,7 +291,7 @@ internal class NativeEditorPage(private val session:NativeSession,private val co
         packagePicker=picker
         session.emit()
         Thread({
-            val result=runCatching { picker.load(context) }
+            val result=runCatching { picker.load(session.api) }
             session.execute {
                 if(!closed.get() && packagePicker===picker && editing===field) {
                     picker.entries=result.getOrNull()
@@ -560,7 +556,7 @@ internal class NativeEditorPage(private val session:NativeSession,private val co
         val totalCount=selection.apps.size
         val unselectedCount=(totalCount-selectedCount).coerceAtLeast(0)
         val nodes=mutableListOf(c.input("apps:search","搜尋應用名稱或包名",selection.search){selection.search=it;selection.page=0;changed()}.put("inGroup",true).put("search",true).put("placeholder","搜尋應用名稱或包名"))
-        nodes+=c.group("apps:toolbar","toolbar",listOf(c.select("apps:filter","篩選",selection.filter,listOf("all" to "全部 $totalCount","yes" to "已選 $selectedCount","no" to "未選 $unselectedCount")){selection.filter=it;selection.page=0;changed()}.put("appFilter",true))+listOf("all" to "全選","none" to "清空","invert" to "反選").map{(key,label)->c.button("apps:$key",label){val edited=selection.filtered().filterNot{it.optBoolean("removed")};edited.forEach{val active=if(key=="invert")!it.getBoolean("selected") else key=="all";it.put("selected",active);if(!active)it.put("apk",false)};selection.remember(edited);changed()}})
+        nodes+=c.group("apps:toolbar","toolbar",listOf(c.select("apps:filter","篩選",selection.filter,listOf("all" to "全部 $totalCount","yes" to "已選 $selectedCount","no" to "未選 $unselectedCount")){selection.filter=it;selection.page=0;changed()}.put("appFilter",true))+listOf("all" to "全選","none" to "清空","invert" to "反選").map{(key,label)->c.button("apps:$key",label){val edited=selection.filtered().filterNot{it.optBoolean("removed")||it.optBoolean("missingMetadata")};edited.forEach{val active=if(key=="invert")!it.getBoolean("selected") else key=="all";it.put("selected",active);if(!active)it.put("apk",false)};selection.remember(edited);changed()}})
         val sortOptions=buildList {
             add("name" to "名稱（預設）")
             if(!isRestoreSelection)add("size" to "容量由大到小")
@@ -574,7 +570,7 @@ internal class NativeEditorPage(private val session:NativeSession,private val co
         val pageApps=found.drop(selection.page*100).take(100)
         val readyApps=if(mode=="media")pageApps else pageApps.takeWhile{it.getString("pkg").let{id->id.startsWith("removed:")||id.startsWith("@picker:")||id in iconSettled}}
         for(app in readyApps){
-            val id=app.getString("pkg");val removed=app.optBoolean("removed");val selected=app.getBoolean("selected");val apk=app.getBoolean("apk")
+            val id=app.getString("pkg");val removed=app.optBoolean("removed")||app.optBoolean("missingMetadata");val selected=app.getBoolean("selected");val apk=app.getBoolean("apk")
             val appSingle=id.startsWith("@picker:") || single&&!app.optBoolean("apkSupported")
             val children=mutableListOf<JSONObject>()
             if(!appSingle)children+=toggle("app:$id:apk","僅 APK",selected&&apk,removed){val active=!selected||!apk;app.put("selected",active).put("apk",active);selection.remember(listOf(app));changed()}.put("caption","僅 APK")
@@ -682,8 +678,9 @@ internal class NativeEditorPage(private val session:NativeSession,private val co
             picker=NativePickerController(session,panel,field){picker=null;settingChanged()};picker!!.loadInitial();changed()
         },{field->openList(field)},{openDiscovery()},lanAvailable,networkMessage,{startAutoConnection()})
         val tabs=if(manager.optString("panel")=="manager" || (manager.optString("panel")=="settings" && manager.optBoolean("backup") && manager.optBoolean("restore") && !form.connectionSetup))listOf("backup" to "備份","restore" to "恢復").filter{manager.optBoolean(it.first)}.map{(key,label)->c.button("editor:panel:$key",label,session.finished){openSettings(key);changed()}.put("selected",key==panel)} else emptyList()
-        val title=if(form.authSetup)"認證失敗，請重新輸入帳密" else if(panel!="apps"&&form.connectionSetup)(if(settings.getValue(panel).any{it.optString("key")=="remote_type"&&it.optString("value")=="smb"})"SMB" else "WebDAV")+" 連線設定" else if(panel!="apps")"配置選項" else if(flow=="backup")"選擇備份應用" else if(flow.isNotEmpty())"選擇恢復項目" else if(mode=="remote-delete")"選擇要刪除的備份" else "應用清單"
-        val label=if(form.authSetup)"儲存並重試" else if(manager.optBoolean("discoverySetup"))"連線並繼續" else if(flow=="backup")"下一步 · 開始備份" else if(flow.isNotEmpty())"下一步 · 開始恢復" else if(mode=="remote-delete")"刪除所選備份" else "儲存並返回"
+        val forSchedule=flow=="backup"&&NativeSession.pickingForSchedule
+        val title=if(form.authSetup)"認證失敗，請重新輸入帳密" else if(panel!="apps"&&form.connectionSetup)(if(settings.getValue(panel).any{it.optString("key")=="remote_type"&&it.optString("value")=="smb"})"SMB" else "WebDAV")+" 連線設定" else if(panel!="apps")"配置選項" else if(forSchedule)"選擇排程備份清單" else if(flow=="backup")"選擇備份應用" else if(flow.isNotEmpty())"選擇恢復項目" else if(mode=="remote-delete")"選擇要刪除的備份" else "應用清單"
+        val label=if(form.authSetup)"儲存並重試" else if(manager.optBoolean("discoverySetup"))"連線並繼續" else if(forSchedule)"確認清單" else if(flow=="backup")"下一步 · 開始備份" else if(flow.isNotEmpty())"下一步 · 開始恢復" else if(mode=="remote-delete")"刪除所選備份" else "儲存並返回"
         val count=stats.edits+settingsEdits
         val appSummary=if(panel=="apps"){
             val fullCount=stats.active-stats.apkOnly

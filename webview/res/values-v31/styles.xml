@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="splash_background_light">#F7F7F7</color>
+    <style name="AppTheme.Launcher" parent="AppTheme">
+        <item name="android:windowSplashScreenBackground">@color/splash_background_light</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">@color/splash_background_light</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launcher_splash</item>
+        <item name="android:windowSplashScreenAnimationDuration">780</item>
+        <item name="android:forceDarkAllowed">false</item>
+    </style>
+</resources>

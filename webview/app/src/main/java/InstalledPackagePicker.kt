@@ -1,8 +1,6 @@
 package io.github.yawasau.speedbackup.webview
 
-import android.content.Context
-import android.content.pm.ApplicationInfo
-import android.os.Process
+import org.json.JSONArray
 import org.json.JSONObject
 
 private val entryToken = Regex("\\S+")
@@ -20,21 +18,12 @@ internal class InstalledPackagePicker(
     var entries: List<Pair<String,String>>? = null
     var failed = false
 
-    fun load(context: Context): List<Pair<String,String>> {
-        val pm = context.packageManager
-        val local = pm.getInstalledApplications(0).associateBy { it.packageName }
-        val packages = if (user == Process.myUid()/100000) {
-            local.values.filter { !systemOnly || it.flags and ApplicationInfo.FLAG_SYSTEM != 0 }.map { it.packageName }
-        } else {
-            val output = ArrayList<String>()
-            val filter = if (systemOnly) "-s" else ""
-            val result = checkedRootShell().newJob().add("/system/bin/cmd package list packages $filter --user $user").to(output).exec()
-            check(result.isSuccess && output.all { it.startsWith("package:") })
-            output.map { it.removePrefix("package:") }
-        }
-        return packages.distinct().map { pkg ->
-            val label = local[pkg]?.let { runCatching { it.loadLabel(pm).toString() }.getOrNull() }
-            pkg to (label?.takeIf { it.isNotBlank() } ?: pkg)
+    fun load(api: NativeApi): List<Pair<String,String>> {
+        val filter=if(systemOnly) "system" else "all"
+        val rows=JSONArray(api.post("installed-packages","$user\t$filter"))
+        return (0 until rows.length()).map { index ->
+            val row=rows.getJSONArray(index)
+            row.getString(0) to row.getString(1)
         }.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { item: Pair<String,String> -> item.second }.thenBy { it.first })
     }
 
@@ -72,7 +61,7 @@ internal class InstalledPackagePicker(
             if (found.isEmpty()) rows += c.node("pkgpick:none","text","沒有符合的應用")
             for ((pkg,name) in found.drop(page*50).take(50)) {
                 val toggle=c.node("pkgpick:$pkg","toggle",name){kind,_,_->if(kind=="click"){if(!selected.add(pkg))selected.remove(pkg);emit()}}.put("checked",pkg in selected)
-                rows += c.group("pkgpick:row:$pkg","setting",listOf(c.group("pkgpick:switch:$pkg","toggle",listOf(toggle))),name).put("detail",pkg).put("iconKey","package:$pkg")
+                rows += c.group("pkgpick:row:$pkg","setting",listOf(c.group("pkgpick:switch:$pkg","toggle",listOf(toggle))),name).put("detail",pkg).put("iconKey","package:$user:$pkg")
             }
         }
         return c.screen("editor:pkgpick",title,rows,listOf(c.button("pkgpick:cancel","取消",action=cancel),

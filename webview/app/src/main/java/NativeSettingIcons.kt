@@ -204,7 +204,7 @@ private fun materialSettingIcon(key:String):ImageVector?=when(key){
     "source" -> Icons.Filled.Code
     "community" -> Icons.Filled.Sms
     "log-source" -> Icons.Filled.Layers
-    "log-session" -> Icons.Filled.Schedule
+    "log-session","schedule" -> Icons.Filled.Schedule
     "log-level" -> Icons.Filled.Tune
     "log-export" -> Icons.Filled.CloudUpload
     "daemon" -> Icons.Filled.Memory
@@ -374,7 +374,7 @@ private fun miuixSettingIcon(key:String):ImageVector?=when(key){
     "android" -> supplementalMiuixIcon("Android")
     "kernel" -> supplementalMiuixIcon("DeveloperBoard")
     "selinux" -> supplementalMiuixIcon("Security")
-    "runtime" -> MiuixIcons.Timer
+    "runtime","schedule" -> MiuixIcons.Timer
     "uptime" -> MiuixIcons.Stopwatch
     "sleep" -> supplementalMiuixIcon("Bedtime")
     "script-version" -> MiuixIcons.File
@@ -457,7 +457,7 @@ private fun supplementalMiuixIcon(name:String):ImageVector = supplementalIcons.g
         "remote_upload_per_app","selinux","reset","scale","font-adaptive","busybox-version","source","licenses" -> 3
         "memory","glass-transparency","glass-refraction","glass-light","glass-content","monitor-transparency",
         "action-wifi","backup_wifi","discovery","remote_stream","script-version",
-        "setDisplayPowerMode","Background_apps_ignore","sleep","log-source","log-session","log-level" -> 4
+        "setDisplayPowerMode","Background_apps_ignore","sleep","log-source","log-session","log-level","schedule" -> 4
         "pc_auto_shutdown","blacklist","blacklist_mode","logs" -> 5
         else -> 0
     }
@@ -493,24 +493,15 @@ private fun supplementalMiuixIcon(name:String):ImageVector = supplementalIcons.g
     val material=LocalNativeMaterial.current
     val key=LocalNativeSettingIcon.current
     if (key.startsWith("package:")) {
-        val pkg = key.removePrefix("package:")
-        val context = androidx.compose.ui.platform.LocalContext.current
-        val size = with(androidx.compose.ui.platform.LocalDensity.current) { badgeSize.roundToPx().coerceAtLeast(1) }
-        val bitmap by produceState<ImageBitmap?>(null, context, pkg, size) {
-            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                val pm = context.packageManager
-                val icon = try { pm.getApplicationIcon(pkg) }
-                    catch (_: android.content.pm.PackageManager.NameNotFoundException) { pm.defaultActivityIcon }
-                    catch (_: android.content.res.Resources.NotFoundException) { pm.defaultActivityIcon }
-                    catch (_: SecurityException) { pm.defaultActivityIcon }
-                val image = android.graphics.Bitmap.createBitmap(size, size, android.graphics.Bitmap.Config.ARGB_8888)
-                icon.setBounds(0, 0, size, size)
-                icon.draw(android.graphics.Canvas(image))
-                image.asImageBitmap()
-            }
+        val identity=key.removePrefix("package:")
+        val user=identity.substringBefore(':').toIntOrNull() ?: -1
+        val pkg=identity.substringAfter(':',"")
+        val context=androidx.compose.ui.platform.LocalContext.current
+        val bitmap by produceState<ImageBitmap?>(null,context,user,pkg){
+            value=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){InstalledIcons.bitmap(context,user,pkg)?.asImageBitmap()}
         }
         Box(Modifier.size(badgeSize)) {
-            bitmap?.let { androidx.compose.foundation.Image(it, null, Modifier.size(badgeSize)) }
+            if(bitmap!=null)androidx.compose.foundation.Image(bitmap!!,null,Modifier.size(badgeSize)) else androidx.compose.foundation.text.BasicText(pkg.take(1).uppercase(),Modifier.align(Alignment.Center))
         }
         return
     }

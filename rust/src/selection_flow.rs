@@ -61,6 +61,7 @@ fn merge_format(old:&str,fresh:&str,kind:&str,as_json:bool)->io::Result<String> 
     // Retain exact surviving rows, disabled markers, inline notes and prose.
     for (i,line) in old.split_inclusive('\n').enumerate() {
         match indexed.get(&i) {
+            None if kind=="remote" && line.trim_start().trim_start_matches(['#','＃']).trim_start_matches(['!','！']).split(" #").next().unwrap_or("").trim()==RETIRED_REMOTE_PAIRING_ROW => {},
             None=>output.push_str(line),
             Some(old)=>if let Some(new)=live.get(key(old)) {
                 if kind=="apps"&&old.label!=new.label {output.push_str(&line.replacen(&old.label,&new.label,1));}
@@ -297,6 +298,8 @@ pub(super) fn save_confirmed(session:&Session,body:&str)->io::Result<()> {
     let output=edit(&session.original,&session.rows,&complete,session.selection_kind.as_deref())?;
     let mut selected=if let Some(k)=session.selection_kind.as_deref(){selection_rows(&output,k)?}else{rows(&output)?};
     if let Some(allowed)=&session.ssaid_packages{selected.retain(|r|allowed.contains(&r.pkg));}
+    let missing = missing_restore_labels(session)?;
+    if selected.iter().any(|r|r.enabled && missing.contains(&r.label)){return Err(err("缺少清冊，請重新選擇還原項目"));}
     if !choices.contains(&b'1') && !selected.iter().any(|r|r.enabled){return Err(err("請至少選擇一個項目"));}
     let root=PathBuf::from(std::env::var_os("SPEEDBACKUP_SELECTION_REPORT").ok_or_else(||err("selection report missing"))?);
     let meta=fs::symlink_metadata(&root)?;
@@ -332,21 +335,28 @@ fn default_roles(inventory: &str) -> BTreeMap<String, Vec<&'static str>> {
 // One serializer owns every row variant; optional metadata remains optional.
 struct SelectionViewRow<'a> {
     pkg:std::borrow::Cow<'a,str>,label:&'a str,selected:bool,apk:bool,display_package:&'a str,apk_supported:bool,
-    badge:Option<String>,removed:Option<bool>,apk_bytes:Option<u64>,data_bytes:Option<u64>,
+    missing_metadata:bool,badge:Option<String>,removed:Option<bool>,apk_bytes:Option<u64>,data_bytes:Option<u64>,
 }
 impl<'a> SelectionViewRow<'a> {
+    fn mark_missing(&mut self, missing:bool) {
+        if missing {self.selected=false;self.apk=false;self.apk_supported=false;self.missing_metadata=true;self.badge=Some("缺少清冊".into());}
+    }
     fn new(row:&'a Row,display_package:&'a str,kind:Option<&str>)->Self {
         Self{pkg:std::borrow::Cow::Borrowed(&row.pkg),label:&row.label,selected:row.enabled,apk:row.data_only,display_package,
-            apk_supported:kind==Some("remote")&&remote_apk_supported(&row.label),badge:None,removed:None,apk_bytes:None,data_bytes:None}
+            apk_supported:kind==Some("remote")&&remote_apk_supported(&row.label),missing_metadata:false,badge:None,removed:None,apk_bytes:None,data_bytes:None}
     }
 }
 impl serde::Serialize for SelectionViewRow<'_> {
     fn serialize<S:serde::Serializer>(&self,serializer:S)->Result<S::Ok,S::Error>{
         use serde::ser::SerializeStruct;
-        let mut row=serializer.serialize_struct("SelectionViewRow",6+usize::from(self.badge.is_some())+usize::from(self.removed.is_some())+usize::from(self.apk_bytes.is_some())+usize::from(self.data_bytes.is_some()))?;
+        let archive_name = self.display_package.strip_prefix("@manage:media:").unwrap_or(self.label);
+        let archive_stem = super::super::restore_item::archive_stem(archive_name);
+        let mut row=serializer.serialize_struct("SelectionViewRow",6+usize::from(self.missing_metadata)+usize::from(archive_stem.is_some())+usize::from(self.badge.is_some())+usize::from(self.removed.is_some())+usize::from(self.apk_bytes.is_some())+usize::from(self.data_bytes.is_some()))?;
+        if let Some(stem) = archive_stem { row.serialize_field("archiveStem",stem)?; }
         row.serialize_field("pkg",&self.pkg)?;row.serialize_field("label",self.label)?;
         row.serialize_field("selected",&self.selected)?;row.serialize_field("apk",&self.apk)?;
         row.serialize_field("displayPackage",&self.display_package)?;row.serialize_field("apkSupported",&self.apk_supported)?;
+        if self.missing_metadata {row.serialize_field("missingMetadata",&true)?;}
         if let Some(v)=&self.badge{row.serialize_field("badge",v)?;}if let Some(v)=self.removed{row.serialize_field("removed",&v)?;}
         if let Some(v)=self.apk_bytes{row.serialize_field("apkBytes",&v)?;}if let Some(v)=self.data_bytes{row.serialize_field("dataBytes",&v)?;}row.end()
     }
@@ -806,8 +816,9 @@ pub(super) fn list_data(session:Option<&Session>,kind:Option<&str>)->io::Result<
     let current=session.map(|s|s.rows.as_slice()).unwrap_or(&[]);
     // Metadata is display-only: retain the synthetic selection IDs used by save/draft.
     let packages=session.map(|s|icon_package_names(s)).unwrap_or_default();
+    let missing=session.map(missing_restore_labels).transpose()?.unwrap_or_default();
     let Some(root)=std::env::var_os("SPEEDBACKUP_SELECTION_REPORT") else{
-        return serialize_rows(&current.iter().map(|r|SelectionViewRow::new(r,display_package(r,&packages,kind),kind)).collect::<Vec<_>>());
+        return serialize_rows(&current.iter().map(|r|{let mut row=SelectionViewRow::new(r,display_package(r,&packages,kind),kind);row.mark_missing(missing.contains(&r.label));row}).collect::<Vec<_>>());
     };
     let root=PathBuf::from(root);
     if !root.is_absolute()||root.canonicalize()?!=root{return Err(err("selection report path"));}
@@ -841,6 +852,7 @@ pub(super) fn list_data(session:Option<&Session>,kind:Option<&str>)->io::Result<
         let display=display_package(r,&packages,kind);
         let mut badge=roles.get(display).cloned().unwrap_or_default();if xposed.contains(&r.pkg)||modules.contains(r.pkg.as_str()){badge.push("Xposed");}if !prior.contains(&selection_key(r,kind.is_some())){badge.push(if kind.is_some(){"新增項目"}else{"新增應用"});}
         let mut row=SelectionViewRow::new(r,display,kind);row.badge=Some(badge.join(" · "));row.removed=Some(false);
+        row.mark_missing(missing.contains(&r.label));
         output.push(row);
     }
     for r in previous.iter().filter(|r|session.and_then(|s|s.ssaid_packages.as_ref()).is_none()&&!live.contains(&selection_key(r,kind.is_some()))) {
@@ -901,6 +913,17 @@ pub(super) fn list_data(session:Option<&Session>,kind:Option<&str>)->io::Result<
         let json:serde_json::Value=serde_json::from_str(&serialize_rows(&[view]).unwrap()).unwrap();
         assert_eq!(json[0]["pkg"],format!("removed:{}",rows[0].pkg));assert_eq!(json[0]["removed"],true);
     }
+    #[test]
+    fn unavailable_restore_row_clears_old_apk_choice_and_keeps_identity() {
+        let parsed=selection_rows("！Missing\n","remote").unwrap();
+        let mut row=SelectionViewRow::new(&parsed[0],"",Some("remote"));
+        row.mark_missing(true);
+        let value:serde_json::Value=serde_json::from_str(&serialize_rows(&[row]).unwrap()).unwrap();
+        assert_eq!(value[0]["pkg"],parsed[0].pkg);
+        assert_eq!(value[0]["badge"],"缺少清冊");
+        assert_eq!(value[0]["missingMetadata"],true);
+        for key in ["selected","apk","apkSupported"] {assert_eq!(value[0][key],false);}
+    }
     #[test] fn row_serialization_preserves_optional_fields_and_escaping(){
         let parsed=selection_rows("!測試應用\n","remote").unwrap();
         let mut row=SelectionViewRow::new(&parsed[0],"org.test.app",Some("remote"));
@@ -909,6 +932,18 @@ pub(super) fn list_data(session:Option<&Session>,kind:Option<&str>)->io::Result<
         row.badge=Some("quoted \"value\"\nnext".into());row.removed=Some(false);
         let v:serde_json::Value=serde_json::from_str(&serialize_rows(&[row]).unwrap()).unwrap();
         assert_eq!(v[0]["badge"],"quoted \"value\"\nnext");assert_eq!(v[0]["removed"],false);
+    }
+    #[test] fn retired_remote_rows_and_archive_icons() {
+        let legacy="@bluetooth:pairs # 舊項目\nPictures.tar.zst\n";
+        let fresh="Pictures.tar.zst\n";
+        assert_eq!(merge(legacy,fresh,"remote").unwrap(),fresh);
+        let json=r#"{"schema":"speedbackup.list.v1","kind":"remote","items":[{"label":"@bluetooth:pairs","enabled":true},{"label":"Pictures.tar.zst","enabled":false}]}"#;
+        let rows=parse_json_rows(json,"remote").unwrap();
+        assert_eq!(rows.len(),1);
+        let view=SelectionViewRow::new(&rows[0],"",Some("remote"));
+        let value=serde_json::to_value(view).unwrap();
+        assert_eq!(value["archiveStem"],"Pictures");
+        assert_eq!(value["selected"],false);
     }
     #[test] fn remote_apk_roundtrip_preserves_comments_and_identity(){
         let input="# note\n  #！應用 A # note\nApp B\nwifi\nDCIM.tar.zst\n#@telephony:calls\n";

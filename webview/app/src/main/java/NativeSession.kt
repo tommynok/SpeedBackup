@@ -110,6 +110,10 @@ internal class NativeSession(private val context:Context,address:String,private 
         }
         requestMonitor(true)?.let{monitorMessage="正在啟動懸浮監控…";monitorBusy=true;launchProcessMonitor(it)}
     }
+    companion object {
+        @Volatile var schedulePickerForm: String? = null
+        val pickingForSchedule: Boolean get() = schedulePickerForm != null
+    }
     val controls=NativeControls()
     fun importSystemWallpaper(){android.os.Handler(android.os.Looper.getMainLooper()).post{NativeUserWallpaper.importSystem(context,api)}}
     val appearance=NativeAppearance(context)

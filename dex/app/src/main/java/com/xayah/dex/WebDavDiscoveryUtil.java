@@ -49,8 +49,12 @@ public final class WebDavDiscoveryUtil {
     static final class Endpoint {
         final String ip, scheme, path, source;
         final int port;
+        final WebDavMdns.Link link;
         Endpoint(String ip, int port, String scheme, String path, String source) {
-            this.ip=ip; this.port=port; this.scheme=scheme; this.path=path; this.source=source;
+            this(ip,port,scheme,path,source,null);
+        }
+        Endpoint(String ip,int port,String scheme,String path,String source,WebDavMdns.Link link) {
+            this.link=link;this.ip=ip; this.port=port; this.scheme=scheme; this.path=path; this.source=source;
         }
         String key() { return ip+":"+port; }
         String url(String p, String protocol) { return protocol+"://"+ip+":"+port+p; }
@@ -107,8 +111,8 @@ public final class WebDavDiscoveryUtil {
         int budget=integer(a,4,30000,2000,120000), workers=integer(a,5,96,1,128);
         int mdns=integer(a,6,1,0,1);
         List<String> hosts = hosts(a.length>1?a[1]:"auto");
-        if ((long)hosts.size()*ports.size()>MAX_TARGETS) throw new IllegalArgumentException("too many host/port pairs (maximum 8192)");
-        int result=scan(hosts,ports,paths,budget,workers,mdns!=0,a[0].equals("scanWebDavStream"));
+        if ((long)hosts.size()*ports.size()>MAX_TARGETS) throw new IllegalArgumentException(hosts.size()+" hosts × "+ports.size()+" ports exceeds "+MAX_TARGETS+" pairs; select at most "+(MAX_TARGETS/hosts.size())+" ports or a smaller range");
+        int result=scan(hosts,ports,paths,budget,workers,mdns!=0,(a.length<=1||a[1].equals("auto")),a[0].equals("scanWebDavStream"));
         if(a[0].equals("scanWebDavStream"))System.out.println("SPEEDBACKUP_DISCOVERY_DONE\t"+result);
         return result;
     }
@@ -194,7 +198,7 @@ public final class WebDavDiscoveryUtil {
         final List<Endpoint> endpoints;
         Completion(int k,List<Endpoint> e){kind=k;endpoints=e;}
     }
-    static int scan(List<String> hosts,List<Integer> ports,List<String> paths,int budget,int workers,boolean mdns,boolean stream) throws Exception {
+    static int scan(List<String> hosts,List<Integer> ports,List<String> paths,int budget,int workers,boolean mdns,boolean autoScope,boolean stream) throws Exception {
         long start=System.nanoTime();
         ExecutorService tcp=Executors.newFixedThreadPool(workers,threads("dav-tcp"));
         ExecutorService http=Executors.newFixedThreadPool(12,threads("dav-http"));
@@ -212,7 +216,7 @@ public final class WebDavDiscoveryUtil {
         try(Scope scope=new Scope(budget)) {
             if(mdns) hints.submit(()->{
                 List<Endpoint> found=Collections.emptyList();
-                try{found=WebDavMdns.discover(new HashSet<>(hosts),Math.min(1500,budget/4));}
+                try{found=WebDavMdns.discover(autoScope?null:new HashSet<>(hosts),Math.min(1500,budget/4));}
                 catch(Exception ignored){}
                 finally{completions.add(new Completion(1,found));}
             });
@@ -236,7 +240,7 @@ public final class WebDavDiscoveryUtil {
                 else if(done.kind==1)advertised=false;
                 else {verified++;continue;}
                 for(Endpoint endpoint:done.endpoints){
-                    if(!queued.add(endpoint.key()+endpoint.path))continue;
+                    if(!queued.add(endpoint.key()+endpoint.path+(endpoint.link==null?"":"@"+endpoint.link.ni.getName())))continue;
                     if(pending>=MAX_OPEN){partial=true;continue;}
                     pending++;
                     http.submit(()->{try{verify(endpoint,paths,scope,publish);}
@@ -341,6 +345,7 @@ public final class WebDavDiscoveryUtil {
         ScheduledFuture<?> alarm=TIMER.schedule(()->{try{raw.close();}catch(IOException ignored){}}, timeout(scope,end,2000),TimeUnit.MILLISECONDS);
         try {
             scope.add(raw);
+            if(endpoint.link!=null){raw.bind(new InetSocketAddress(endpoint.link.local,0));WebDavMdns.bindDevice(raw,endpoint.link.ni);}
             raw.connect(new InetSocketAddress(endpoint.ip,endpoint.port),timeout(scope,end,1200));
             raw.setSoTimeout(timeout(scope,end,1200));
             if(scheme.equals("https")) {

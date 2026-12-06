@@ -67,14 +67,22 @@ public class HiddenApiHelper {
             Context context = (Context) activityThreadClass.getMethod("getSystemContext").invoke(thread);
             if (context == null) throw new IllegalStateException("system Context is null");
 
-            // Setup the fake initial Application once for hidden framework calls that require it.
-            Application app = new Application();
+            // Setup the fake initial Application once for hidden framework calls (e.g. Android 15+
+            // DeviceConfig / SettingsProvider via ActivityThread.currentApplication()) that require
+            // external ContentProvider resolution when running inside standalone app_process.
             Field baseField = ContextWrapper.class.getDeclaredField("mBase");
             baseField.setAccessible(true);
-            baseField.set(app, new FakeContext(context));
             Field initialApplicationField = activityThreadClass.getDeclaredField("mInitialApplication");
             initialApplicationField.setAccessible(true);
-            if (initialApplicationField.get(thread) == null) {
+            Object existingApp = initialApplicationField.get(thread);
+            if (existingApp instanceof ContextWrapper) {
+                Object existingBase = baseField.get(existingApp);
+                if (existingBase instanceof Context && !(existingBase instanceof FakeContext)) {
+                    baseField.set(existingApp, new FakeContext((Context) existingBase, true));
+                }
+            } else {
+                Application app = new Application();
+                baseField.set(app, new FakeContext(context, true));
                 initialApplicationField.set(thread, app);
             }
 

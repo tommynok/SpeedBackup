@@ -205,18 +205,6 @@ class LauncherActivity : ComponentActivity() {
             })
         }
     }
-    private fun wrapGlobalMount(inner: String): String {
-        val sh = "/system/bin/sh -c " + quote(inner)
-        // Prefer --mount=/proc/1/ns/mnt over -t 1 -m: some Android 14 toybox/busybox
-        // nsenter builds misparse `-t 1 -m --` and try to open /proc/0/ns/mnt.
-        // Always include `--` and probe with `/system/bin/sh -c true` so toybox getopt
-        // never tries to parse `-c` as an nsenter option.
-        return "if [ /proc/self/ns/mnt -ef /proc/1/ns/mnt ]; then $sh" +
-            "; elif command -v nsenter >/dev/null 2>&1 && nsenter --mount=/proc/1/ns/mnt -- /system/bin/sh -c true 2>/dev/null; then nsenter --mount=/proc/1/ns/mnt -- $sh" +
-            "; elif command -v nsenter >/dev/null 2>&1 && nsenter -m/proc/1/ns/mnt -- /system/bin/sh -c true 2>/dev/null; then nsenter -m/proc/1/ns/mnt -- $sh" +
-            "; elif command -v nsenter >/dev/null 2>&1 && nsenter -t 1 -m -- /system/bin/sh -c true 2>/dev/null; then nsenter -t 1 -m -- $sh" +
-            "; else $sh; fi"
-    }
     private fun recoveryCommand(vararg args: String): String {
         val exe = File(filesDir, ".speedbackup/tools/speednative")
         val command = "export SPEEDBACKUP_HOST_USER=${android.os.Process.myUid() / 100000}; " +
@@ -277,7 +265,6 @@ class LauncherActivity : ComponentActivity() {
         handingOff = false
         val apk = applicationInfo.sourceDir
         val release = packageManager.getPackageInfo(packageName, 0).lastUpdateTime.toString()
-        val base = File(filesDir, ".speedbackup")
         val hostUser = android.os.Process.myUid() / 100000
         val lines = java.util.Collections.synchronizedList(ArrayList<String>())
         val attempt = LauncherDiagnostics.attempt(this) { file, failure ->
@@ -302,63 +289,7 @@ class LauncherActivity : ComponentActivity() {
                 val appearance=NativeAppearance(this)
                 val command = """
                     (
-                    set -eu
-                    umask 077
-                    export SPEEDBACKUP_HOST_USER=$hostUser
-                    base=${quote(base.absolutePath)}
-                    apk=${quote(apk)}
-                    [ ! -L "${'$'}base" ] && mkdir -p "${'$'}base" && [ "${'$'}(stat -c %u "${'$'}base")" = 0 ] || exit 1
-                    chmod 711 "${'$'}base"
-                    cd "${'$'}base"
-                    exec 8>>deploy.lock
-                    lock_wait=0
-                    until flock -xn 0 <&8; do
-                        lock_wait=$((lock_wait + 1))
-                        [ "${'$'}lock_wait" -lt 60 ] || { echo '部署仍由其他啟動程序處理，請稍後重試' >&2; exit 1; }
-                        sleep 1
-                    done
-                    release=${quote("release-" + release)}
-                    runtime="${'$'}base"
-                    tools="${'$'}runtime/tools"
-                    config=${quote(File(filesDir,"backup_settings.json").absolutePath)}
-                    legacy_config=${quote(File(filesDir,"backup_settings.conf").absolutePath)}
-                    service_lock="${'$'}runtime/console/active/lock"
-                    if [ ! -f "${'$'}runtime/start.sh" ] || [ "${'$'}(cat "${'$'}tools/.deployed" 2>/dev/null)" != "${'$'}release" ]; then
-                        (
-                            lock_idle() {
-                                flock -xn 0 || { echo '目前工作使用其他後端版本' >&2; exit 1; }
-                            }
-                            if [ -e "${'$'}service_lock" ]; then
-                                [ ! -L "${'$'}service_lock" ] && [ -f "${'$'}service_lock" ] || exit 1
-                                exec 9<"${'$'}service_lock"
-                                lock_idle <&9
-                            fi
-                            legacy_lock=../.speedbackup_console/active/lock
-                            if [ -e "${'$'}legacy_lock" ]; then
-                                [ ! -L "${'$'}legacy_lock" ] && [ -f "${'$'}legacy_lock" ] || exit 1
-                                exec 7<"${'$'}legacy_lock"
-                                lock_idle <&7
-                            fi
-                            stage="${'$'}(mktemp -d stage.XXXXXXXX)"
-                            trap 'rm -rf "${'$'}stage"' EXIT
-                            unzip -oq "${'$'}apk" 'assets/backend/*' -d "${'$'}stage"
-                            payload="${'$'}stage/assets/backend"
-                            mv "${'$'}payload/tools/classes.dex.payload" "${'$'}payload/tools/classes.dex"
-                            chmod 700 "${'$'}payload/start.sh" "${'$'}payload"/tools/*
-                            for dir in "${'$'}runtime" "${'$'}tools"; do
-                                [ ! -L "${'$'}dir" ] && mkdir -p "${'$'}dir" && [ "${'$'}(stat -c %u "${'$'}dir")" = 0 ] || exit 1
-                            done
-                            chmod 711 "${'$'}runtime"
-                            chmod 755 "${'$'}tools"
-                            rm -f "${'$'}tools/.deployed" "${'$'}tools/.release"
-                            for src in "${'$'}payload"/tools/*; do
-                                mv -f "${'$'}src" "${'$'}tools/"
-                            done
-                            mv -f "${'$'}payload/start.sh" "${'$'}runtime/start.sh"
-                            printf '%s\n' "${'$'}release" > "${'$'}stage/deployed"
-                            mv -f "${'$'}stage/deployed" "${'$'}tools/.deployed"
-                        )
-                    fi
+                    ${deploymentScript(filesDir,apk,release,hostUser,false)}
                     if [ ! -e "${'$'}config" ]; then
                         if [ -f "${'$'}legacy_config" ] && [ ! -L "${'$'}legacy_config" ]; then
                             "${'$'}tools/speednative" speedscan conf migrate-to-json "${'$'}legacy_config" "${'$'}config" || exit 1

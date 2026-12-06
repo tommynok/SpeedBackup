@@ -142,6 +142,28 @@ final class AppInventoryUtil {
     }
 
     static synchronized String render(int userId, String format, String filter, boolean refresh) throws Exception {
+        if ("pickerRows".equals(format)) {
+            if (!"all".equals(filter) && !"system".equals(filter)) throw new IllegalArgumentException("picker filter");
+            PackageManager pm = PackageManagerUtil.getPackageManager(HiddenApiHelper.getContext()).packageManager();
+            List<PackageInfo> packages = installedPackages(pm, userId, 0);
+            if (packages == null) throw new IllegalStateException("No package inventory");
+            JsonArray rows = new JsonArray(packages.size());
+            for (PackageInfo info : packages) {
+                if (info == null || info.applicationInfo == null || info.packageName == null) continue;
+                ApplicationInfo app = info.applicationInfo;
+                if ("system".equals(filter) && (app.flags & ApplicationInfo.FLAG_SYSTEM) == 0) continue;
+                String label = info.packageName;
+                try {
+                    CharSequence value = app.loadLabel(pm);
+                    if (value != null && !value.toString().trim().isEmpty()) label = value.toString();
+                } catch (RuntimeException ignored) { }
+                JsonArray row = new JsonArray(2);
+                row.add(info.packageName);
+                row.add(label);
+                rows.add(row);
+            }
+            return GSON.toJson(rows);
+        }
         if (("backupMaps".equals(format) || "restoreMaps".equals(format)) && "all".equals(filter)) {
             return renderPackageMaps(userId, "backupMaps".equals(format));
         }
@@ -214,11 +236,15 @@ final class AppInventoryUtil {
         return out.toString();
     }
 
+    private static List<PackageInfo> installedPackages(PackageManager pm, int userId, int flags) {
+        PackageManagerHidden hidden = Refine.unsafeCast(pm);
+        return hidden.getInstalledPackagesAsUser(flags, userId);
+    }
+
     private static String renderPackageMaps(int userId, boolean includeApkPaths) throws Exception {
         Context context = HiddenApiHelper.getContext();
         PackageManager manager = PackageManagerUtil.getPackageManager(context).packageManager();
-        PackageManagerHidden hidden = Refine.unsafeCast(manager);
-        List<PackageInfo> packages = hidden.getInstalledPackagesAsUser(PackageManager.GET_META_DATA, userId);
+        List<PackageInfo> packages = installedPackages(manager, userId, PackageManager.GET_META_DATA);
         String schema = includeApkPaths ? "BACKUP_MAPS_1" : "RESTORE_MAPS_1";
         StringBuilder output = new StringBuilder(schema).append('\t').append(userId).append('\n');
         int count = 0;
@@ -1089,8 +1115,7 @@ final class AppInventoryUtil {
         PackageManager pm = pmWithLocale.packageManager();
         Locale effectiveLocale = pmWithLocale.locale();
         if (effectiveLocale == null) effectiveLocale = locale;
-        PackageManagerHidden pmHidden = Refine.unsafeCast(pm);
-        List<PackageInfo> packages = pmHidden.getInstalledPackagesAsUser(PackageManager.GET_META_DATA, userId);
+        List<PackageInfo> packages = installedPackages(pm, userId, PackageManager.GET_META_DATA);
         if (strict && packages == null) throw new IllegalStateException("Incomplete package inventory");
         List<Item> items = new ArrayList<>();
         if (packages != null) {

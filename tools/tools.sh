@@ -346,7 +346,7 @@ MODDIR_NAME="${MODDIR##*/}"
 script="${0##*/}"
 backup_version="202611270810"
 # Show readiness immediately, before cache/config checks and the UI relay exist.
-speedbackup_script_version="v1438"
+speedbackup_script_version="v1466"
 # Generated from versions.properties. tools_version.log records actual tool
 # versions; operation logs do not repeat release-version markers.
 # Compatibility input alias, independent of the release version.
@@ -359,6 +359,7 @@ _SPEEDBACKUP_SELF_PID=""
 IFS=' ' read -r _SPEEDBACKUP_SELF_PID _ 2>/dev/null < /proc/self/stat || _SPEEDBACKUP_SELF_PID=""
 case "$_SPEEDBACKUP_SELF_PID" in ''|*[!0-9]*) _SPEEDBACKUP_SELF_PID="$$" ;; esac
 SPEEDBACKUP_MAIN_PID="$_SPEEDBACKUP_SELF_PID"
+_SB_DAV_TRACE_ID="sb_${$}_$RANDOM"
 unset _SPEEDBACKUP_SELF_PID
 # A positive, stable MT ancestry permits stopping a separate Termux app.
 # Unknown/reparented launchers retain the existing conservative protection.
@@ -2824,6 +2825,10 @@ _speedbackup_operation_finish() {
         *) return 0 ;;
     esac
     _rc=0
+    if [[ -n ${SPEEDBACKUP_SCHEDULE_ID:-} ]]; then
+        _speed_debug_log "OPERATION_COMPLETION kind=$_SPEEDBACKUP_OPERATION_KIND result=$_result notify_rc=skipped_schedule"
+        return 0
+    fi
     _notification_notify_batch_send "$_event" completion speedbackup_main 0 0 0 0 1 0 "$_text" || _rc=$?
     _speed_debug_log "OPERATION_COMPLETION kind=$_SPEEDBACKUP_OPERATION_KIND result=$_result notify_rc=$_rc"
     return 0
@@ -2863,6 +2868,7 @@ _speed_debug_normal_finish_pack() {
 	_speedbackup_call_if_exists _remote_netwatch_finish
 	_power_workers_snapshot "${1:-0}"
 	_speedbackup_run_resources normal "${1:-0}"
+	_speedbackup_call_if_exists _tcp_trace_reap
 	_speedbackup_call_if_exists _stream_entry_perf_pending_flush
 	# All writers are stopped. One native batch publishes durable aggregate logs
 	# before unlinking matching original files; a failure is diagnostic-only.
@@ -3563,7 +3569,7 @@ _webdav_daemon_start_mode() {
 	unix)
 		SB_UPLOAD_CLEANUP_JOB="$TMPDIR" \
 		SB_DAV_CLEANUP_DIR="$SPEEDBACKUP_FILES/.speedbackup/upload-cleanup/dav" \
-		WEBDAV_DAEMON_INFO_LOG="$_daemon_info" \
+		WEBDAV_TCP_ID="$_SB_DAV_TRACE_ID" WEBDAV_DAEMON_INFO_LOG="$_daemon_info" \
 		WEBDAV_STREAM_HEARTBEAT_SEC="${webdav_stream_heartbeat_sec:-30}" \
 		WEBDAV_STREAM_PROGRESS_STEP_MB="${webdav_stream_progress_step_mb:-256}" \
 		WEBDAV_STREAM_IDLE_WARN_SEC="${webdav_stream_idle_warn_sec:-60}" \
@@ -6282,6 +6288,7 @@ calc_dir_size() {
 # 用法: _dir_size <pkg> <type> <目錄路徑>  — 表中有則秒回, 無則現算(兜底)
 _dir_size() {
 	local _p="$1" _t="$2" _path="$3" _vn _custom_i _custom_vn
+	if [[ -n ${_cfg_size:-} ]]; then _DIR_SIZE_RET="$_cfg_size"; return 0; fi
 	_DIR_SIZE_RET=""
 	# 零 fork 組變量名 (內建展開轉義)
 	_vn="${_p//_/__}"; _vn="_sz_${_vn//./_d}_${_t}"
@@ -6312,6 +6319,10 @@ _dir_size() {
 }
 # 把 .dir_sizes 一次載入成動態變量 _sz_<pkg轉義>_<type>=size (取代每次 fork awk, 手機 fork 成本高)
 load_dir_size_map() {
+	local _ci
+	for _ci in 0 1; do
+		_CFG_BYTES[$_ci]=0; _CFG_ROWS[$_ci]=0; _CFG_PATHS[$_ci]=""; _CFG_FP[$_ci]=""
+	done
 	[[ ! -f $TMPDIR/.dir_sizes ]] && return
 	local _pk _ty _sz _vn _fp _src
 	_DIR_SIZE_CUSTOM_COUNT=0
@@ -6322,9 +6333,24 @@ load_dir_size_map() {
 		case $_ty in *[!a-zA-Z0-9_]*) continue ;; esac
 		_vn="${_pk//_/__}"; _vn="_sz_${_vn//./_d}_$_ty"
 		eval "$_vn=\$_sz"
+		case $_ty in
+		hma|thanox)
+			[[ $_ty = hma ]] && _ci=0 || _ci=1
+			_decimal_add_uint_set "${_CFG_BYTES[$_ci]}" "$_sz"
+			_CFG_BYTES[$_ci]="$_DECIMAL_ADD_UINT_RESULT"
+			_CFG_ROWS[$_ci]=$((_CFG_ROWS[$_ci]+1)) ;;
+		esac
 	done < "$TMPDIR/.dir_sizes"
 	if [[ -f $TMPDIR/.dir_fingerprints ]]; then
 		while IFS=$'\t' read -r _pk _ty _fp _src; do
+			case $_ty in
+			hma|thanox)
+				[[ $_ty = hma ]] && _ci=0 || _ci=1
+				case $_fp in stat-v1-*) ;; *) continue ;; esac
+				_CFG_PATHS[$_ci]="${_CFG_PATHS[$_ci]}$_src"$'\n'
+				_CFG_FP[$_ci]="${_CFG_FP[$_ci]}${_CFG_FP[$_ci]:++}$_fp"
+				continue ;;
+			esac
 			[[ $_pk = __speedbackup_custom_media__ && -n $_src ]] || continue
 			case $_ty in media_*_exclude_cache|*[!a-zA-Z0-9_]*) continue ;; media_*) ;; *) continue ;; esac
 			_vn="${_pk//_/__}"; _vn="_sz_${_vn//./_d}_$_ty"
@@ -6732,9 +6758,32 @@ _restore_prescan_show_summary() {
     local _rc=0
     _restore_prescan_capacity_impl "$@" || _rc=$?
     # Both files are private products of this call. Never remove a selected source list.
-    rm -f "$TMPDIR/.restore_capacity_rows.$$" "$TMPDIR/.restore_capacity_media.$$"
+    rm -f "$TMPDIR/.restore_capacity_rows.$$" "$TMPDIR/.restore_capacity_media.$$" \
+        "$TMPDIR/.restore_measured.$$" "$TMPDIR/.restore_apk_measure.$$.manifest" "$TMPDIR/.restore_apk_measure.$$.manifest.tmp" "$TMPDIR/.restore_apk_measure.$$.source"
     return "$_rc"
 }
+
+# Measure legacy APKs without unpacking them to disk. Validate the same tar scope used at restore.
+_restore_measure_legacy_apk() (
+    set -o pipefail
+    local rel="$1" mode="$2" root="$3" single="$4" src bytes
+    local scope="${5:-@apk}" manifest="$TMPDIR/.restore_apk_measure.$$"
+    trap 'rm -f "$manifest.manifest"' EXIT
+    case $rel in
+    */apk.tar.zst) [[ $scope = @apk ]] || return 1 ;;
+    */data.tar.zst|*/media.tar.zst) case $scope in ''|*[!A-Za-z0-9_.]*|.*|*.|*..*|[!A-Za-z]*) return 1 ;; *.*) ;; *) return 1 ;; esac ;;
+    *) return 1 ;;
+    esac
+    case ${rel%/*} in ''|.|..|*/*) return 1 ;; esac
+    bytes="$(if [[ $mode = remote ]]; then
+        _stream_download_once "$_RESTORE_SUBDIR/$rel"
+    else
+        src="$root/$rel"; [[ $single != 1 ]] || src="$root/${rel##*/}"
+        [[ ! -L ${src%/*} && -f $src && ! -L $src ]] && cat "$src"
+    fi | zstd -dc | _speedscan_cmd tar-source-manifest "$manifest" "$scope" | wc -c)" || return 1
+    awk -F '\t' -v scope="$scope" 'NF==10 && (scope!="@apk" || (($2=="0" || $2=="7") && $3+0>0)) {found=1} END {exit !found}' "$manifest.manifest" || return 1
+    printf '%s\n' "$bytes"
+)
 
 _restore_prescan_capacity_impl() {
     local _mode=local _root="$MODDIR" _single=0 _list="${1-$txt}" _files=- _map=- _installed=- _skip=0
@@ -6772,11 +6821,26 @@ _restore_prescan_capacity_impl() {
     fi
     set -- /data "$_media" "$user" "$_rows"
     printf '%s\n' "$_list" > "$TMPDIR/.restore_summary_selected.txt" || { echoRgb "無法寫入恢復預掃清單" 0; return 1; }
-    _out="$(_speedscan_cmd restore-summary "$_root" "$TMPDIR/.restore_summary_selected.txt" "$_mode" "$_files" "$_map" "${_RESTORE_SUBDIR:-}" "$_single" "$_installed" "$_skip" "$@" 2>>${SPEED_DEBUG_ERR_LOG:-/dev/null})" || {
-        # Compressed length cannot substitute for missing expansion metadata.
-        echoRgb "無法確認所選備份大小或本機可用空間，已停止恢復。請刷新備份清單並檢查備份索引。" 0
-        return 1
-    }
+    local _measured="$TMPDIR/.restore_measured.$$" _rel _scope _bytes _pass _status
+    : > "$_measured" || return 1
+    for _pass in 1 2; do
+        _status=0
+        _out="$(_speedscan_cmd restore-summary "$_root" "$TMPDIR/.restore_summary_selected.txt" "$_mode" "$_files" "$_map" "${_RESTORE_SUBDIR:-}" "$_single" "$_installed" "$_skip" "$@" "$_measured" 2>>${SPEED_DEBUG_ERR_LOG:-/dev/null})" || _status=$?
+        [[ $_status != 0 ]] || break
+        if [[ $_status != 4 || $_pass != 1 || -z $_out ]]; then
+            echoRgb "無法確認所選備份大小或本機可用空間，已停止恢復。請檢查除錯紀錄中的清冊項目。" 0
+            return 1
+        fi
+        while IFS=$'\t' read -r _rel _scope; do
+            echoRgb "清冊缺少展開大小，正在核對：$_rel" 3
+            _bytes="$(_restore_measure_legacy_apk "$_rel" "$_mode" "$_root" "$_single" "$_scope" 2>>${SPEED_DEBUG_ERR_LOG:-/dev/null})" || {
+                echoRgb "無法驗證封存：$_rel" 0; return 1
+            }
+            printf '%s\t%s\n' "$_rel" "$_bytes" >> "$_measured" || return 1
+        done <<EOF_MEASURE
+$_out
+EOF_MEASURE
+    done
     {
         case $_out in
         BLOCKED\ *) local _need _avail
@@ -7389,7 +7453,7 @@ _local_worker_progress() {
 			unset SPEEDBACKUP_TAR_WORKER
 		fi
 	fi
-	_backup_overlay_event 'WEBUI_EVENT LOCAL_WORKER\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$_label" "$5" "$_stage" "${7:--}" "${8:--}" "${9:--}"
+	_backup_overlay_event 'WEBUI_EVENT LOCAL_WORKER\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$_label" "$5" "$_stage" "${7:--}" "${8:--}" "${9:--}" "${USER_ID:-${user:-0}}"
 }
 _backup_entry_event() {
 	local _state="$1" _input="${2:--}" _output="${3:--}" _rc="${4:--}" _reason="${5:-none}" _source=local
@@ -7566,6 +7630,53 @@ _backup_entry_call() {
 	fi
 	_backup_guard_abort_if_invalid
 	return "$_rc"
+}
+# find reports traversal failures. Use the same ordered glob as prescan for
+# tar arguments and require the complete set to match before any fast skip.
+_backup_config_impl() {
+	local _base="$2" _pattern="$3" _ci="$4" _found _src _paths="" _count=0 _seen=0 _first="" _rc
+	local _cfg_extra _cfg_size=0 _cfg_fp="" _bytes
+	if [[ -n ${KSH_VERSION:-} ]]; then set -A _cfg_extra; fi
+	_SBB_FAILURE_REASON=config_scan_failed
+	_found="$(find "$_base" -maxdepth 1 -mindepth 1 -type d -name "$_pattern" 2>>"${SPEED_DEBUG_ERR_LOG:-/dev/null}")" || {
+		_rc=$?
+		_speed_debug_log "CONFIG_SCAN_FAIL package=$name2 entry=$1 base=$_base rc=$_rc"
+		return "$_rc"
+	}
+	if [[ -n $_found ]]; then
+		while IFS= read -r _src; do _seen=$((_seen+1)); done <<EOF_CONFIG
+$_found
+EOF_CONFIG
+	fi
+	for _src in "$_base"/$_pattern; do
+		[[ -d $_src && ! -L $_src ]] || continue
+		case $_src in *$'\t'*|*$'\n'*|*$'\r'*) return 1 ;; esac
+		[[ -r $_src && -x $_src ]] || return 1
+		case $'\n'$_found$'\n' in *$'\n'"$_src"$'\n'*) ;; *) return 1 ;; esac
+		if [[ $_count = 0 ]]; then _first="$_src"; else _cfg_extra[$((_count-1))]="${_src##*/}"; fi
+		_paths="$_paths$_src"$'\n'
+		_count=$((_count+1))
+	done
+	[[ $_count = "$_seen" ]] || return 1
+	if [[ $_count = 0 ]]; then
+		_SBB_SKIP_REASON=source_missing
+		_speed_debug_log "DATA_SOURCE_MISSING_SKIP app=$name1 package=$name2 entry=$1"
+		return 0
+	fi
+	if [[ $_count = "${_CFG_ROWS[$_ci]:-0}" && $_paths = "${_CFG_PATHS[$_ci]:-}" ]]; then
+		_cfg_size="${_CFG_BYTES[$_ci]}"
+		_cfg_fp="${_CFG_FP[$_ci]}"
+	else
+		# Missing or stale prescan: never reuse a partial fingerprint.
+		for _src in "${_first##*/}" "${_cfg_extra[@]}"; do
+			_bytes="$(calc_dir_size "$_base/$_src")" || return 1
+			case $_bytes in ''|*[!0-9]*) return 1 ;; esac
+			_decimal_add_uint_set "$_cfg_size" "$_bytes"
+			_cfg_size="$_DECIMAL_ADD_UINT_RESULT"
+		done
+	fi
+	_SBB_FAILURE_REASON=entry_failed
+	_backup_data_impl "$1" "$_first"
 }
 Backup_data() { _backup_entry_call "$1" _backup_data_impl "$@"; }
 Backup_apk() { _backup_entry_call apk _backup_apk_impl "$@"; }
@@ -8016,7 +8127,12 @@ _backup_data_archive_stage() {
 		;;
 	*)
 		local _TAR_ALLOW_CHANGED_WARNING=1
-		tar_compress_dir "$_out_base" "${_data_path%/*}" "$_dp_name" --exclude="Backup_*" --exclude="$_dp_name/cache" --exclude="$_dp_name/QQ" --exclude="$_dp_name/Telegram"
+		set -- --exclude="Backup_*" --exclude="$_dp_name/cache" --exclude="$_dp_name/QQ" --exclude="$_dp_name/Telegram"
+		local _extra_root
+		for _extra_root in "${_cfg_extra[@]}"; do
+			set -- "$@" --exclude="$_extra_root/cache" --exclude="$_extra_root/QQ" --exclude="$_extra_root/Telegram"
+		done
+		tar_compress_dir "$_out_base" "${_data_path%/*}" "$_dp_name" "$@"
 		result=$?
 		_out_file="$(_archive_output_path "$_out_base" "${_comp_override:-$Compression_method}")"
 		[[ $result = 0 ]] && echo_log "備份${_entry}數據" || { Set_back_1; echo_log "備份${_entry}數據"; }
@@ -8815,10 +8931,10 @@ _backup_stream_dir_attempt() {
 	set -o pipefail 2>/dev/null
 	case $_comp in
 	tar|Tar|TAR)
-		tar --warning=no-file-ignored "$@" -cpf - -C "$cd_to" "$pack_name" 2>>"$_stream_raw_log" | _stream_upload_with_receipt "$_stream_rel"
+		tar --warning=no-file-ignored "$@" -cpf - -C "$cd_to" "$pack_name" "${_cfg_extra[@]}" 2>>"$_stream_raw_log" | _stream_upload_with_receipt "$_stream_rel"
 		;;
 	zstd|Zstd|ZSTD)
-		tar --warning=no-file-ignored "$@" -cpf - -C "$cd_to" "$pack_name" 2>>"$_stream_raw_log" | _backup_zstd_compress "${_SBB_KEY:-}" 2>>"$_stream_raw_log" | _stream_upload_with_receipt "$_stream_rel"
+		tar --warning=no-file-ignored "$@" -cpf - -C "$cd_to" "$pack_name" "${_cfg_extra[@]}" 2>>"$_stream_raw_log" | _backup_zstd_compress "${_SBB_KEY:-}" 2>>"$_stream_raw_log" | _stream_upload_with_receipt "$_stream_rel"
 		;;
 	esac
 }
@@ -8826,10 +8942,10 @@ _backup_stream_dir_attempt() {
 _backup_local_dir_attempt() {
 	case $_comp in
 	tar|Tar|TAR)
-		tar --warning=no-file-ignored "$@" -cpf "$out_base.tar" -C "$cd_to" "$pack_name" 2>>"$_raw_log"
+		tar --warning=no-file-ignored "$@" -cpf "$out_base.tar" -C "$cd_to" "$pack_name" "${_cfg_extra[@]}" 2>>"$_raw_log"
 		;;
 	zstd|Zstd|ZSTD)
-		( set -o pipefail 2>/dev/null; tar --warning=no-file-ignored "$@" -cpf - -C "$cd_to" "$pack_name" 2>>"$_raw_log" | \
+		( set -o pipefail 2>/dev/null; tar --warning=no-file-ignored "$@" -cpf - -C "$cd_to" "$pack_name" "${_cfg_extra[@]}" 2>>"$_raw_log" | \
 			_backup_zstd_compress "${_SBB_KEY:-}" 2>>"$_raw_log" > "$out_base.tar.zst" )
 		;;
 	esac
@@ -10111,9 +10227,251 @@ _remote_smbclient_stop_active() {
 }
 
 # Confirm the neighbour on the actual route (gateway for routed subnets).
+# Private trace buffer per upload run. No packet capture or polling.
+_tcp_trace_remove() {
+	local d=${_SB_TCP_DIR:-}
+	[[ $d = /sys/kernel/tracing/instances/sb_${$}_+([0-9]) ]] || return 0
+	_SB_TCP_DIR=""
+	{ echo 0 > "$d/tracing_on"; echo 0 > "$d/events/enable"; rmdir "$d"; } 2>/dev/null
+}
+_tcp_trace_start() {
+	local p=${REMOTE_PORT:-445} d="/sys/kernel/tracing/instances/sb_${$}_$RANDOM"
+	_SB_TCP_DIR=""
+	_SB_TRACE_TYPE=$remote_type
+	_SB_TRACE_PORT=$p
+	_SB_TRACE_STATE=invalid_config
+	if [[ ${remote_type:-} = webdav ]]; then
+		[[ ${_SB_DAV_TRACE_ID:-} = sb_${$}_+([0-9]) && -n ${REMOTE_PORT:-} ]] || return 0
+		d="/sys/kernel/tracing/instances/$_SB_DAV_TRACE_ID"
+	fi
+	case $p in ''|*[!0-9]*) return 0;; esac
+	_SB_TRACE_STATE=no_tracefs
+	[[ -d /sys/kernel/tracing/instances ]] || return 0
+	_SB_TRACE_STATE=pending
+	_SB_TCP_DIR=$d
+	_tcp_trace_enable "$d" "$p" </dev/null >/dev/null 2>&1 &
+	_SB_TRACE_SETUP=$!
+}
+_tcp_trace_join() {
+	local rc=0 rx=? tx=?
+	case ${_SB_TRACE_STATE:-} in
+		pending)
+			wait "$_SB_TRACE_SETUP" 2>/dev/null || rc=$?
+			_SB_TRACE_SETUP=""
+			case $rc in
+				0) _SB_TRACE_STATE=active ;;
+				1) _SB_TRACE_STATE=mkdir_failed ;;
+				2) _SB_TRACE_STATE=clock_failed ;;
+				3) _SB_TRACE_STATE=enable_failed ;;
+				4) _SB_TRACE_STATE=rollback_failed ;;
+				*) _SB_TRACE_STATE=worker_failed ;;
+			esac
+			[[ $_SB_TRACE_STATE = active ]] || _SB_TCP_DIR="" ;;
+		invalid_config|no_tracefs) rc=1 ;;
+		*) return 0 ;;
+	esac
+	# Only the owning shell emits the pair. Repeated joins/stops are no-ops.
+	_SB_TRACE_RESULT=$_SB_TRACE_STATE
+	_SB_TRACE_STATE=joined
+	if [[ ${SPEED_DEBUG_ENABLE:-0} = 1 && $_SB_TRACE_RESULT = active ]]; then
+		{ IFS= read -r rx < "$_SB_TCP_DIR/events/tcp/tcp_receive_reset/enable"; } 2>/dev/null || rx=0
+		{ IFS= read -r tx < "$_SB_TCP_DIR/events/tcp/tcp_send_reset/enable"; } 2>/dev/null || tx=0
+	fi
+	_speed_debug_log "TCP_TRACE_INIT type=$_SB_TRACE_TYPE status=$_SB_TRACE_RESULT rxReset=$rx txReset=$tx rc=$rc" || :
+}
+_tcp_trace_enable() {
+	local d="$1" p="$2" e
+	mkdir "$d" || return 1
+	if [[ ${remote_type:-} = webdav ]]; then
+		{ echo mono > "$d/trace_clock"; } 2>/dev/null || { _tcp_trace_remove || return 4; return 2; }
+	fi
+	{
+		echo 64 > "$d/buffer_size_kb" &&
+		echo "protocol == 6 && dport == $p" > "$d/events/sock/inet_sock_set_state/filter" &&
+		echo 1 > "$d/events/sock/inet_sock_set_state/enable" &&
+		echo 1 > "$d/tracing_on"
+	} 2>/dev/null || { _tcp_trace_remove || return 4; return 3; }
+	for e in tcp_receive_reset tcp_send_reset; do
+		_tcp_reset_enable "$d/events/tcp/$e" "$p" 2>/dev/null || :
+	done
+}
+_tcp_reset_enable() {
+	local event=$1 port=$2 line
+	# Fast path for split fields. Newer kernels print sockaddr pairs instead.
+	if ! echo "dport == $port" > "$event/filter"; then
+		[[ -r $event/format ]] || return 1
+		while IFS= read -r line; do
+			case $line in
+				*"src=%pISpc dest=%pISpc"*)
+					# Ignore socketless replies. Match both endpoints on failure only.
+					echo "state != 0" > "$event/filter" || return 1
+					echo 1 > "$event/enable"; return $? ;;
+			esac
+		done < "$event/format"
+		return 1
+	fi
+	echo 1 > "$event/enable"
+}
+# Failure only. Reuse the original LAN binding; never solicit a neighbour or log MACs.
+_transfer_link_events() {
+	local iface="$1" peer="$2" since="$3" now="$4"
+	awk -v dev="$iface" -v peer="$peer" -v start="$since" -v end="$now" '
+	$0=="__complete__"{done=1;next}
+	BEGIN { ap="none_seen"; client="none_seen"; driver="none_seen" }
+	$1 ~ /^[0-9]+\.[0-9]+$/ && $1+0>=start && $1+0<=end+1 {
+		s=tolower($0)
+		n=split(s,fields,/[^a-z0-9_.-]+/); matched=0
+		for(i=1;i<=n;i++) if(fields[i]==tolower(dev)) matched=1
+		if(matched && s ~ /ap-disabled|interface disabled|softap stopped|softap is stopped|hotspot stopped|ap interface down/) ap="down"
+		if(matched && s ~ /ap-enabled|softap started|hotspot started/) ap=(ap=="down"?"restarted":"started")
+		if(matched && s ~ /driver hang|firmware crash|driver failure|interface destroyed/) driver="fault"
+		if(peer!="" && index(s,peer)){
+			if(s ~ /ap-sta-disconnected|disassociated|deauthenticated|client disconnected/) client="left"
+			else if(s ~ /ap-sta-connected|client connected/) client=(client=="left"?"rejoined":"joined")
+		}
+	}
+	END {if(done)print ap, client, driver}'
+}
+_transfer_link_failure() {
+	local first="$1" changed="$2" host="${REMOTE_HOST:-}" iface="${_SB_LINK_IFACE:-}" peer="${_SB_LINK_PEER:-}"
+	local now="${EPOCHREALTIME%%.*}" since="${_stream_start:-0}" route mode=unknown link=unknown neigh=unknown station=unknown
+	local ap=unknown client=unknown driver=unknown direct=unknown verdict=unknown events info current age=unknown
+	[[ ${SPEED_DEBUG_ENABLE:-1} = 1 ]] || return 0
+	case $first in rx_rst|rx_fin|tx_rst|local_close) ;; *) first=unknown;; esac
+	if ! _owned_numeric_lan "$host" || [[ $host != "${_SB_LINK_HOST:-}" || -z $iface || $iface = *[!a-zA-Z0-9_.-]* ]]; then
+		remote_raw_log stream_upload.log "LINK_FAILURE type=$remote_type tag=${_stream_tag:-none} first=$first verdict=unknown reason=no_lan_binding"
+		return 0
+	fi
+	_owned_peer_valid "$peer" || peer=""
+	route="$(timeout -s KILL 0.25 ip -4 route get "$host" 2>/dev/null | head -n 1)"
+	case " $route " in
+		*" dev $iface "*" via "*|*" via "*" dev $iface "*) direct=no; peer="";;
+		*" dev $iface "*) direct=yes;;
+		"  ") direct=lost;;
+		*) direct=changed; peer="";;
+	esac
+	if [[ -r /sys/class/net/$iface/operstate ]]; then
+		IFS= read -r link < "/sys/class/net/$iface/operstate" || link=unknown
+	elif [[ ! -d /sys/class/net/$iface ]]; then link=missing; fi
+	current="$(timeout -s KILL 0.25 ip -4 neigh show to "$host" dev "$iface" 2>/dev/null | awk 'NR==1{print $NF}')"
+	case $current in REACHABLE|STALE|DELAY|PROBE|INCOMPLETE|FAILED|PERMANENT|NOARP) neigh=$current;; esac
+	info="$(timeout -s KILL 0.25 iw dev "$iface" info 2>/dev/null | awk '$1=="type"{print $2;exit}')"
+	case $info in
+		AP) mode=ap;;
+		managed) mode=station;;
+		*) if timeout -s KILL 0.4 dumpsys tethering 2>/dev/null | awk -v d="$iface" '$1==d && /TetheredState|LocalHotspotState/{found=1}END{exit !found}'; then mode=tethered; fi;;
+	esac
+	if [[ $mode = ap && $direct = yes && -n $peer ]]; then
+		info="$(timeout -s KILL 0.25 iw dev "$iface" station get "$peer" 2>&1)"
+		case $info in
+			*"Station $peer "*)
+				station=associated
+				age="$(print -r -- "$info" | awk '$1=="connected" && $2=="time:" && $3~/^[0-9]+$/{print $3;exit}')"
+				[[ -n $age ]] || age=unknown ;;
+			*"No such file or directory (-2)"*) station=absent ;;
+		esac
+	fi
+	case $now:$since in *[!0-9:]*|:*|*:) now=0; since=0;; esac
+	if (( now > 0 )); then
+		(( since >= now - 15 && since <= now )) || since=$((now-15))
+		events="$( { timeout -s KILL 0.4 logcat -b all -d -v epoch -T "$since.000" -s hostapd SoftApManager WifiSoftApManager WifiNative wificond Tethering 2>/dev/null &&
+			print -r -- __complete__; } | _transfer_link_events "$iface" "$peer" "$since" "$now")"
+		if [[ -n $events ]]; then
+			ap="${events%% *}"; driver="${events##* }"; client="${events#* }"; client="${client%% *}"
+		fi
+	fi
+	# A fresh association may be the only surviving evidence after log rotation.
+	if [[ $age != unknown && $client = none_seen ]] && (( now > since && age+1 < now-since )); then client=recent_association; fi
+	if [[ $driver = fault || $ap = down || $ap = restarted ]]; then verdict=interface_event
+	elif [[ $client = left || $client = rejoined || $client = recent_association || $station = absent ]]; then verdict=client_link_event
+	elif [[ $changed = 1 || $link = down || $link = missing || $direct = changed || $direct = lost ]]; then verdict=network_changed
+	elif [[ $mode = ap && $station = associated && $link = up && $neigh != FAILED && $neigh != INCOMPLETE && $ap = none_seen && $client = none_seen && $driver = none_seen ]]; then
+		case $first in rx_rst|rx_fin) verdict=peer_or_path_close;; tx_rst|local_close) verdict=local_close;; esac
+	fi
+	remote_raw_log stream_upload.log "LINK_FAILURE type=$remote_type tag=${_stream_tag:-none} first=$first iface=$iface mode=$mode link=$link direct=$direct neigh=$neigh station=$station associationSeconds=$age netChanged=$changed apEvent=$ap clientEvent=$client driverEvent=$driver since=$since until=$now verdict=$verdict"
+}
+
+
+_smb_tcp_failure() {
+	local pid="$1" rc="$2" result="" changed=0
+	_remote_netwatch_changed_active && changed=1
+	if [[ -n ${_SB_TCP_DIR:-} && -r $_SB_TCP_DIR/trace ]]; then
+		result="$(awk -v pid="$pid" '
+		/inet_sock_set_state:|tcp_receive_reset:|tcp_send_reset:/ {
+			key=""; state=""; owner=0; src=""; dst=""; ts=0
+			for(i=1;i<=NF;i++){
+				if($i ~ ("-" pid "$")) owner=1
+				if($i ~ /^(sport|dport|saddr|daddr|saddrv6|daddrv6)=/) key=key " " $i
+				if($i ~ /^[0-9]+[.][0-9]+:$/) ts=$i+0
+				if($i ~ /^(src|dest)=/){
+					v=substr($i,index($i,"=")+1)
+					sub(/^\[::ffff:/,"",v); sub(/\]:/,":",v)
+					if($i ~ /^src=/) src=v; else dst=v
+				}
+				if($i ~ /^newstate=/) state=substr($i,10)
+			}
+			if(key=="" && flow!="" && src!="" && dst!="" && /tcp_(send|receive)_reset:/){
+				split(src,a,":"); split(dst,b,":")
+				if(length(a[3]) || length(b[3]) || !a[2] || !b[2]) next
+				if(index(flow " "," sport=" a[2] " ") && index(flow " "," dport=" b[2] " ") &&
+				   index(flow " "," saddr=" a[1] " ") && index(flow " "," daddr=" b[1] " ")) key=flow
+			}
+			if(key=="") next
+			peer=key; sub(/ sport=[0-9]+/,"",peer)
+			# Android often reports sport=0 before ephemeral port allocation.
+			# Never guess which socket won concurrent connects to the same peer.
+			if(state=="TCP_SYN_SENT"){
+				pending[peer]++
+				if(owner){
+					want=peer; flow=""; closed=0; first="unknown"; history="SYN_SENT"
+					ambiguous=(pending[peer]>1)
+					if(key !~ / sport=0 /) flow=key
+				} else if(peer==want && flow=="") ambiguous=1
+				next
+			}
+			if(/oldstate=TCP_SYN_SENT/){
+				if(pending[peer]>0) pending[peer]--
+				if(peer==want && !ambiguous && flow=="") flow=key
+			}
+			if(peer==want && flow=="" && !ambiguous && owner && /tcp_receive_reset:/) flow=key
+			if(key!=flow) next
+			if(/tcp_receive_reset:/) state="RX_RST"
+			if(/tcp_send_reset:/) state="TX_RST"
+			# TCP_CLOSE can precede the same close syscall’s reset by microseconds.
+			if(closed && (state!="TX_RST" || ts<closed || ts-closed>0.005)) next
+			history=history ">" state
+			if(state=="TCP_CLOSE"){closed=ts; want=""}
+			if(first!="unknown") next
+			if(state=="TCP_CLOSE_WAIT") first="rx_fin"
+			if(state=="TCP_FIN_WAIT1") first="local_close"
+			if(state=="RX_RST" || state=="TX_RST") first=tolower(state)
+		}
+		END {if(history!="") print "first=" first " states=" history}
+		' "$_SB_TCP_DIR/trace" 2>/dev/null)"
+	fi
+	remote_raw_log "stream_upload.log" "SMB_TCP tag=$_stream_tag pid=$pid rc=$rc net_changed=$changed ${result:-first=unknown states=unavailable}"
+	local first="${result#first=}"
+	_transfer_link_failure "${first%% *}" "$changed" || :
+}
 _remote_netwatch_start() {
+	local _watch_rc=0
 	_TRANSFER_BINDING=""
-	_remote_netwatch_stop
+	# A prescan may re-enter transfer setup without a binding. Keep its trace.
+	if [[ ${2:-} = upload_trace && ${_SB_TRACE_STATE:-} = joined && ${_SB_TRACE_TYPE:-} = "$remote_type" && ${_SB_TRACE_PORT:-} = "${REMOTE_PORT:-445}" ]]; then
+		_remote_netwatch_stop_workers
+	else
+		_remote_netwatch_stop
+	fi
+	if [[ ${2:-} = upload_trace && -z ${_SB_TRACE_STATE:-} && ( $remote_type = smb || $remote_type = webdav ) ]]; then
+		_tcp_trace_start
+	fi
+	_remote_netwatch_start_workers "$@" || _watch_rc=$?
+	# WebDAV preflight can overlap the remainder of tracefs initialization.
+	if [[ ${remote_type:-} != webdav || $_watch_rc != 0 ]]; then _tcp_trace_join; fi
+	return "$_watch_rc"
+}
+_remote_netwatch_start_workers() {
+	_SB_LINK_IFACE=""; _SB_LINK_HOST=""; _SB_LINK_PEER=""
 	rm -f "$TMPDIR/.owned-part-lan"
 	REMOTE_NETWATCH_REPORTED=0
 	[[ -x ${EVENT_NETWATCH_BIN:-} ]] || { _speed_debug_log "REMOTE_NETWATCH_SKIP reason=missing"; return 0; }
@@ -10135,6 +10493,7 @@ _remote_netwatch_start() {
 		ping -I "$_iface" -c 1 -W 1 "$REMOTE_HOST" >/dev/null 2>&1 || true
 		_peer="$(_remote_peer_mac "$REMOTE_HOST" "$_iface")"
 	fi
+	_SB_LINK_IFACE="$_iface"; _SB_LINK_HOST="$REMOTE_HOST"; _SB_LINK_PEER="$_peer"
 	if _owned_numeric_lan "$REMOTE_HOST" && _owned_peer_valid "$_peer"; then
 		printf '%s\t%s\n' "$REMOTE_HOST" "$_peer" > "$TMPDIR/.owned-part-lan"
 	fi
@@ -10261,7 +10620,35 @@ _remote_netwatch_report() {
 	return 0
 }
 
+_tcp_trace_teardown() {
+	_tcp_trace_join
+	[[ ${_SB_TRACE_STATE:-} = joined ]] || return 0
+	_SB_TRACE_STATE=stopping
+	if [[ -n ${_SB_TCP_DIR:-} ]]; then
+		_tcp_trace_remove </dev/null >/dev/null 2>&1 &
+		_SB_TRACE_CLEANUP=$!
+		_SB_TCP_DIR=""
+	fi
+}
 _remote_netwatch_stop() {
+	_tcp_trace_teardown
+	_remote_netwatch_stop_workers
+	_tcp_trace_reap
+}
+_tcp_trace_reap() {
+	[[ ${_SB_TRACE_STATE:-} = stopping ]] || return 0
+	local rc=0 status=not_started
+	if [[ -n ${_SB_TRACE_CLEANUP:-} ]]; then
+		wait "$_SB_TRACE_CLEANUP" 2>/dev/null || rc=$?
+		_SB_TRACE_CLEANUP=""
+		if [[ $rc = 0 ]]; then status=removed; else status=remove_failed; fi
+	elif [[ $_SB_TRACE_RESULT = rollback_failed ]]; then
+		status=remove_failed; rc=1
+	fi
+	_SB_TRACE_STATE=""
+	_speed_debug_log "TCP_TRACE_END type=$_SB_TRACE_TYPE status=$status init=$_SB_TRACE_RESULT rc=$rc" || :
+}
+_remote_netwatch_stop_workers() {
 	_speedbackup_health_service_stop netwatch_native
 	_speedbackup_health_service_stop netwatch_reader
 	local _pid _role _ready _signal _rc
@@ -10827,6 +11214,7 @@ smbclient() {
 	_speedbackup_protect_pid "$_pid" "$_tag"
 	wait "$_pid"
 	_rc=$?
+	if [[ $_rc != 0 && ${_sb_put_diag:-0} = 1 ]]; then _smb_tcp_failure "$_pid" "$_rc" </dev/null >/dev/null 2>&1 || :; fi
 	_smbclient_forget_pid "$_pid"
 	_speed_debug_log "SMBCLIENT_CHILD_END tag=$_tag pid=$_pid rc=$_rc"
 	return "$_rc"
@@ -11843,31 +12231,28 @@ _notification_notify_batch_send() {
 		rm -f "$_tmp" "$_nout" 2>>${SPEED_DEBUG_ERR_LOG:-/dev/null}
 		return $_rc
 	}
-if [[ $notification_enable = 1 ]]; then
-	notification() {
-		local _tag="$1"
-		shift
-		_notification_notify_batch_send INFO result "$_tag" 0 0 0 0 1 1 "$@"
-	}
-	# 主流程固定使用同一個 TAG/ID 更新主通知；dex 端負責 500ms 節流、ETA、Inbox。
-	# 用法: notification_progress <tag> <max> <progress> <content>
-	notification_progress() {
-		local _tag="$1" _max="$2" _progress="$3" _ongoing=1 _auto_cancel=0
-		shift 3
-		_notification_notify_batch_send PROGRESS progress "$_tag" "$_max" "$_progress" 0 "$_ongoing" "$_auto_cancel" 1 "$@"
-	}
-	# 不確定總進度時使用跑馬條
-	# 用法: notification_indeterminate <tag> <content>
-	notification_indeterminate() {
-		local _tag="$1"
-		shift
-		_notification_notify_batch_send PROGRESS progress "$_tag" 0 0 1 1 0 1 "$@"
-	}
-else
-	notification() { :; }
-	notification_progress() { :; }
-	notification_indeterminate() { :; }
-fi
+notification() {
+	[[ ${notification_enable:-1} = 1 && -z ${SPEEDBACKUP_SCHEDULE_ID:-} ]] || return 0
+	local _tag="$1"
+	shift
+	_notification_notify_batch_send INFO result "$_tag" 0 0 0 0 1 1 "$@"
+}
+# 主流程固定使用同一個 TAG/ID 更新主通知；dex 端負責 500ms 節流、ETA、Inbox。
+# 用法: notification_progress <tag> <max> <progress> <content>
+notification_progress() {
+	[[ ${notification_enable:-1} = 1 && -z ${SPEEDBACKUP_SCHEDULE_ID:-} ]] || return 0
+	local _tag="$1" _max="$2" _progress="$3" _ongoing=1 _auto_cancel=0
+	shift 3
+	_notification_notify_batch_send PROGRESS progress "$_tag" "$_max" "$_progress" 0 "$_ongoing" "$_auto_cancel" 1 "$@"
+}
+# 不確定總進度時使用跑馬條
+# 用法: notification_indeterminate <tag> <content>
+notification_indeterminate() {
+	[[ ${notification_enable:-1} = 1 && -z ${SPEEDBACKUP_SCHEDULE_ID:-} ]] || return 0
+	local _tag="$1"
+	shift
+	_notification_notify_batch_send PROGRESS progress "$_tag" 0 0 1 1 0 1 "$@"
+}
 if [[ $quit -ne 0 ]]; then
     exit "$quit"
 fi
@@ -12191,6 +12576,7 @@ SB_MENU_COMMAND
 }
 
 _speedbackup_web_select() {
+	[[ -z ${SPEEDBACKUP_SCHEDULE_ID:-} ]] || { echoRgb "排程遇到需要使用者確認的步驟：$1" 0; exit 65; }
 	local SB_TAB=$'\t'
 	local _title="$1" _labels="$2" _zero="${3:-返回}" _info="${4:-0}" _nav="${5:-}" _remote_only="${6:-}" _zero_role="${7:-action}" _dir _rc _line _n=1
 	_title="${_title//$'\n'/ }"
@@ -12269,6 +12655,7 @@ SB_WEB_CHOICES
                 $0=="Debug_logs" || $0=="speedtest_open" || $0=="remote_network_diagnostics" || $0=="Edit_remote_backups" || $0=="Json_refresh_menu" || $0=="Edit_app_list_web" || $0~/^Edit_(backup|restore)_(apps|settings)$/ || $0=="Edit_remote_restore_list" || $0=="Edit_media_restore_list" || $0~/^(backup;|backup_update_apk;|Restore;|Restore3;|ssaid_mode|remote_stream_restore|remote_download_restore)/ {printf "UI\t%d\t1\n",NR}
                 $0~/^Edit_(backup|restore)_settings$/ || $0=="Debug_logs" {printf "SETTING\t%d\t1\n",NR; icon=($0=="Debug_logs"?"logs":($0=="Edit_backup_settings"?"backup-settings":"restore-settings"));printf "ICON\t%d\t%s\n",NR,icon}
                 $0=="Edit_remote_backups" {printf "SOURCE\t%d\tmanage\nREMOTE\t%d\tbackup\nICON\t%d\tlist-location\n",NR,NR,NR;next}
+                /^_schedule_configure$/ {printf "UI\t%d\t1\n",NR;next}
                 /^(Edit_backup_apps|Edit_backup_settings)$/ {next}
                 {g="工具";key="tools"}
                 /^(Getlist|backup|wifi|upload_current_backup)/ {g="備份";key="backup"}
@@ -12286,6 +12673,7 @@ SB_WEB_CHOICES
 			_speedbackup_web_info "閃存" "$UFS_MODEL($ROM_TYPE)${UFS_MANUFACTURED:+$UFS_MANUFACTURED}" "storage"
 			_speedbackup_web_info "處理器" "${DEVICE_NAME:-未知}" "processor"
 			_speedbackup_web_info "記憶體" "${RAMINFO:-未知}" "memory"
+			_speedbackup_web_info "系統" "${_SPEEDBACKUP_ROM:-Android}" "os"
 			_speedbackup_web_info "Android" "$release SDK:$sdk" "android"
 			_speedbackup_web_info "busybox路徑" "${_busybox_path:-未知}" "busybox-path"
 			_speedbackup_web_info "busybox版本" "${_busybox_ver:-未知}" "busybox-version"
@@ -13376,15 +13764,16 @@ upload_summary() {
 	[[ -f $ok_list ]] && ok_count="$(wc -l < "$ok_list" 2>>${SPEED_DEBUG_ERR_LOG:-/dev/null})"
 	[[ -f $fail_list ]] && fail_count="$(wc -l < "$fail_list" 2>>${SPEED_DEBUG_ERR_LOG:-/dev/null})"
 	# Keep a receipt before successful non-stream uploads can delete local files.
-	if [[ ${remote_stream:-0} != 1 && ${REMOTE_UPLOAD_CURRENT_BUNDLE_ONLY:-0} != 1 ]]; then
+	if [[ ${remote_stream:-0} != 1 ]]; then
 		if [[ $fail_count -gt 0 ]]; then
 			: > "$TMPDIR/.nonstream_metadata_upload_failed"
 		else
 			local _metadata_file _metadata_rel
 			while IFS= read -r _metadata_file; do
 				case $_metadata_file in "$Backup"/*)
-					printf '%s\n' "${_metadata_file#"$Backup"/}" >> "$TMPDIR/.nonstream_uploaded_files" ;;
+					printf '%s\n' "${_metadata_file#"$Backup"/}" >> "$TMPDIR/.nonstream_uploaded_files" || return 1 ;;
 				esac
+				[[ ${REMOTE_UPLOAD_CURRENT_BUNDLE_ONLY:-0} != 1 ]] || continue
 				case $_metadata_file in "$Backup"/*/app_details.json)
 					_metadata_rel="${_metadata_file#"$Backup"/}"
                     local _saved="$TMPDIR/.nonstream_metadata_saved/$_metadata_rel"
@@ -14414,13 +14803,13 @@ _webdav_classified_files_to_rel_list() {
 # same facts only when endpoint + subdir match.  The separate OK marker makes a valid
 # empty remote directory distinguishable from an unavailable snapshot.
 _remote_webdav_classified_snapshot_file() {
-	printf '%s\n' "${TMPDIR:-/data/local/tmp}/.remote_webdav_classified.tsv"
+	printf '%s\n' "${TMPDIR:-/data/local/tmp}/${_remote_classified_basename:-.remote_webdav_classified}.tsv"
 }
 _remote_webdav_classified_snapshot_context_file() {
-	printf '%s\n' "${TMPDIR:-/data/local/tmp}/.remote_webdav_classified.context"
+	printf '%s\n' "${TMPDIR:-/data/local/tmp}/${_remote_classified_basename:-.remote_webdav_classified}.context"
 }
 _remote_webdav_classified_snapshot_ok_file() {
-	printf '%s\n' "${TMPDIR:-/data/local/tmp}/.remote_webdav_classified.ok"
+	printf '%s\n' "${TMPDIR:-/data/local/tmp}/${_remote_classified_basename:-.remote_webdav_classified}.ok"
 }
 _remote_filelist_context_file() {
 	printf '%s\n' "${TMPDIR:-/data/local/tmp}/.remote_filelist.context"
@@ -14802,12 +15191,6 @@ _remote_connectivity_fast_fail() {
 	_remote_connectivity_fast_fail_notice "$_summary" "0"
 	_speed_debug_log "REMOTE_CONNECTIVITY_FAST_FAIL where=$_where rel=$_rel reason=$_reason type=${remote_type:-} policy=fast-fail-no-retry"
 	return 1
-}
-
-_remote_extract_log_transport_failure() {
-	local _log="$1"
-	[[ -s $_log ]] || return 1
-	grep -E 'unexpected end of file|This does not look like a tar archive|Unexpected EOF|short read|truncated|Connection reset|Broken pipe|No route to host|Connection refused|timed out|I/O error|Input/output error' "$_log" >/dev/null 2>&1
 }
 
 _remote_transfer_notice() {
@@ -15357,6 +15740,10 @@ _appdetails_bundle_build_manifest() {
 	[[ -n ${SPEED_DEBUG_RUN_DIR:-} && -d ${SPEED_DEBUG_RUN_DIR:-} && -s $_stats ]] && cp -f "$_stats" "$SPEED_DEBUG_RUN_DIR/appdetails_bundle_manifest_rust.stats" 2>/dev/null
 	[[ -n ${SPEED_DEBUG_RUN_DIR:-} && -d ${SPEED_DEBUG_RUN_DIR:-} && -s $_diag ]] && cp -f "$_diag" "$SPEED_DEBUG_RUN_DIR/appdetails_bundle_preupload_rust_fail.tsv" 2>/dev/null
 	if [[ $_rc = 0 && -f $_manifest && $_bad -eq 0 && $_count -eq $_total ]] && { [[ -s $_manifest ]] || [[ $_empty_policy = allow-empty-manual-delete && $_total = 0 ]]; }; then
+		if ! _appdetails_bundle_check_expected "${_expected_appdetails:-}" "$_manifest" "$_diag"; then
+			rm -f "${_prefix}.stats" "${_prefix}.diag" "${_prefix}.ok"
+			return 1
+		fi
 		_sb_println "$_count" > "${_remote_manage_work:-${TMPDIR:-/data/local/tmp}}/.appdetails_bundle_preupload_json_ok" 2>>${SPEED_DEBUG_ERR_LOG:-/dev/null} || true
 		_completed_output_files_ready appdetails_bundle_manifest_ready 50 1200 "$_manifest" "${_remote_manage_work:-${TMPDIR:-/data/local/tmp}}/.appdetails_bundle_preupload_json_ok" >/dev/null 2>&1 || true
 		_speedbackup_progress_step "$_total" "$_total" "app_details bundle 批量預檢完成" "appdetails_bundle_preupload_json" "107"
@@ -15458,13 +15845,29 @@ _appdetails_bundle_verify_remote() {
 	return 1
 }
 
+# Both inputs are local sequential TSV files. Nothing here queries the NAS.
+_appdetails_bundle_check_expected() {
+	local _expected="$1" _manifest="$2" _diag="${3:-/dev/null}" _missing
+	[[ -n $_expected ]] || return 0
+	[[ -f $_expected && -r $_expected ]] || return 1
+	[[ -s $_expected ]] || return 0
+	[[ -f $_manifest ]] || _manifest=/dev/null
+	if ! _missing="$(awk -F '\t' 'FILENAME==ARGV[1] {if ($2!="") pkg[$1]=$2; next}
+		FILENAME==ARGV[2] {if ($3=="legacy_invalid_preserved_unchanged") delete pkg[$1]; next}
+		!($1 in pkg) || ($2!="" && pkg[$1]!=$2) {print $1; failed=1}
+		END {exit failed}' "$_manifest" "$_diag" "$_expected")"; then
+		echoRgb "本輪備份的應用清冊缺失或套件不符：$_missing" 0
+		return 1
+	fi
+}
+
 _appdetails_bundle_upload_stream() {
 	_backup_guard_invalid && return 74
 	[[ ${remote_stream:-0} = 1 && -n ${remote_type:-} ]] || return 0
 	local _root _rel _count
 	_root="${_remote_manage_work:-${TMPDIR:-/data/local/tmp}}/.stream_appdetails_bundle"
 	_rel="$(_appdetails_bundle_rel)"
-	[[ -d $_root ]] || { _speed_debug_log "APPDETAILS_BUNDLE_UPLOAD_SKIP reason=no_stage rel=$_rel"; return 0; }
+	[[ -d $_root ]] || { _appdetails_bundle_check_expected "${_expected_appdetails:-}" /dev/null || return 1; _speed_debug_log "APPDETAILS_BUNDLE_UPLOAD_SKIP reason=no_stage rel=$_rel"; return 0; }
 	_appdetails_bundle_build_manifest "$_root" || {
 		echoRgb "應用備份索引 建立失敗；不再回退逐檔 JSON，上傳中止" "0"
 		_remote_stream_mark_fatal "$_rel" 1 0 "appdetails_bundle_manifest_failed"
@@ -15569,7 +15972,14 @@ _appdetails_bundle_publish_nonstream() {
 		_count=$((_count + 1))
 	done < "$_selected"
 	rm -f "$_tmp" "$_selected"
-	[[ $_has_bundle = 1 || $_count -gt 0 ]] || return 0
+	local _expected_appdetails="$TMPDIR/.nonstream_appdetails_expected"
+	: > "$_expected_appdetails" || return 1
+	if [[ -s $TMPDIR/.nonstream_uploaded_files ]]; then
+		awk -F / 'NF==2 && $1 !~ /^(Media|wifi|communications|tools|log)$/ &&
+			($2=="app_details.json" || $2 ~ /[.](apk|tar|tar[.]zst|sbtimeline)$/) && !seen[$1]++ {print $1}' \
+			"$TMPDIR/.nonstream_uploaded_files" > "$_expected_appdetails" || return 1
+	fi
+	[[ $_has_bundle = 1 || $_count -gt 0 || -s $_expected_appdetails ]] || return 0
     # Attach only to authoritative remote metadata after payload publication.
     # Never replace remote sizes/state with an icon-only local JSON.
     _backup_icons_attach_batch "$_root"
@@ -15926,12 +16336,12 @@ _appdetails_bundle_seed_remote_json_cache() {
 # Local backups shared through SMB/WebDAV keep metadata beside each App.
 # Require an authoritative listing, then stage only selected metadata before restore.
 _restore_stream_loose_appdetails_prepare() {
-	local _dest="$1" _pending _items _app _item _rel _json _rc=0 _count=0
+	local _dest="$1" _pending _items _app _item _rel _json _rc=0 _count=0 _source_checked=0
 	local _BACKUP_DIRNAME_CACHED="$_RESTORE_SUBDIR"
-	[[ -f $TMPDIR/.remote_filelist_ok ]] && _remote_filelist_context_matches "$_RESTORE_SUBDIR" || return 1
 	_pending="$(mktemp -d "$TMPDIR/.restore_metadata_XXXXXX")" || return 1
 	_items="$_pending.items"
-	if ! _remote_download_selection_items "$_RESTORE_STREAM_LIST_FILE" > "$_items"; then
+	if ! _speedscan_cmd selection-web --snapshot-items "$_RESTORE_STREAM_LIST_FILE" > "$_items"; then
+		echoRgb "無法讀取本次還原已選清單，已停止清冊核對" "0"
 		rm -rf "$_pending"; rm -f "$_items"; return 1
 	fi
 	while IFS= read -r _item; do
@@ -15940,9 +16350,16 @@ _restore_stream_loose_appdetails_prepare() {
 		_app="$_item"
 		if _app_network_is_media_payload "$_item"; then _app=Media; fi
 		_rel="$_app/app_details.json"; _json="$_pending/$_rel"
+		if [[ $_source_checked = 0 ]]; then
+			if [[ ! -f $TMPDIR/.remote_filelist_ok ]] || ! _remote_filelist_context_matches "$_RESTORE_SUBDIR"; then _rc=1; break; fi
+			_source_checked=1
+		fi
 		if [[ ! -s $_json ]]; then
-			if ! grep -Fxq -- "$_rel" "$TMPDIR/.remote_files" ||
-				! mkdir -p "$_pending/$_app" ||
+			if ! grep -Fxq -- "$_rel" "$TMPDIR/.remote_files"; then
+				[[ $_app != Media ]] && continue
+				_rc=1; break
+			fi
+			if ! mkdir -p "$_pending/$_app" ||
 				! remote_download_single_file "$_rel" "$_json"; then
 				_rc=1; break
 			fi
@@ -15959,7 +16376,7 @@ _restore_stream_loose_appdetails_prepare() {
 		fi
 	done < "$_items"
 	rm -f "$_items" "$_pending.media_keys"
-	if [[ $_rc = 0 && $_count -gt 0 ]]; then
+	if [[ $_rc = 0 ]]; then
 		# The caller creates an empty stage. Never replace unrelated staged data.
 		if { [[ ! -e $_dest ]] || rmdir "$_dest" 2>>${SPEED_DEBUG_ERR_LOG:-/dev/null}; } && mv "$_pending" "$_dest"; then
 			_restore_appdetails_summary_map_invalidate
@@ -16000,7 +16417,11 @@ _webdav_stream_last_fail_summary() {
 	local _rel="$1" _info _line _kind _sent _elapsed _http _error
 	_info="$(_speed_debug_log_path webdav_daemon_info.log 2>/dev/null)"
 	[[ -n $_rel && -s $_info ]] || return 1
-	_line="$(grep -F 'WEBDAV_STREAM_FAIL ' "$_info" 2>/dev/null | grep -F "rel=$_rel" 2>/dev/null | tail -n 1)"
+	# Bind the failure to the latest BEGIN for this exact target, never an earlier retry.
+	_line="$(SB_REL="$_rel" awk '
+		/^WEBDAV_STREAM_BEGIN tag=/ && index($0," rel=" ENVIRON["SB_REL"] " target="){tag=$2; line=""}
+		/^WEBDAV_STREAM_FAIL tag=/ && tag!="" && $2==tag {line=$0}
+		END{if(line!="")print line}' "$_info" 2>/dev/null)"
 	[[ -n $_line ]] || return 1
 	_kind="$(printf '%s\n' "$_line" | sed -n 's/.* kind=\([^ ]*\).*/\1/p')"
 	_sent="$(printf '%s\n' "$_line" | sed -n 's/.* sentBytes=\([0-9][0-9]*\).*/\1/p')"
@@ -16008,7 +16429,9 @@ _webdav_stream_last_fail_summary() {
 	_http="$(printf '%s\n' "$_line" | sed -n 's/.* http=\([0-9][0-9]*\).*/\1/p')"
 	_error="$(printf '%s\n' "$_line" | sed -n 's/.* error=\([^ ]*\).*/\1/p')"
 	[[ -n $_kind ]] || _kind=unknown
-	printf 'kind=%s' "$_kind"
+	local _first="${_line#* tcpFirst=}"
+	case ${_first%% *} in rx_rst|tx_rst|rx_fin|local_close) _first="${_first%% *}";; *) _first=unknown;; esac
+	printf 'kind=%s tcpFirst=%s' "$_kind" "$_first"
 	[[ -n $_sent ]] && printf ' sentBytes=%s' "$_sent"
 	[[ -n $_elapsed ]] && printf ' elapsedMs=%s' "$_elapsed"
 	[[ -n $_http ]] && printf ' http=%s' "$_http"
@@ -16356,7 +16779,7 @@ _stream_upload_impl() {
 $_part
 $_file
 ${_rel#$_subdir/}" > "$_receipt" || return 1
-		_out="$(smbclient "$SMB_SHARE" $_auth $SMB_OPTS -D "$_cddir" \
+		_out="$(_sb_put_diag=1 smbclient "$SMB_SHARE" $_auth $SMB_OPTS -D "$_cddir" \
 		-c "put - \"$_part\"" 2>&1)"
 		_cmd_rc=$?
 		# smbclient 退出碼不可靠但不可忽略；SIGTERM/timeout 等非 0 必須視為失敗，
@@ -16451,6 +16874,11 @@ ${_rel#$_subdir/}" > "$_receipt" || return 1
 		if [[ $_rc != 0 ]]; then
 			local _stream_fail_summary _stream_fail_reason
 			_stream_fail_summary="$(_webdav_stream_last_fail_summary "$_rel" 2>/dev/null)"
+			if [[ ${_httpcode:-0} = 0 || $_httpcode = 000 ]]; then
+				local _first="${_stream_fail_summary#* tcpFirst=}" _changed=0
+				_remote_netwatch_changed_active && _changed=1
+				_transfer_link_failure "${_first%% *}" "$_changed" </dev/null >/dev/null 2>&1 || :
+			fi
 			_stream_fail_reason="${_WEBDAV_ERROR_ZH:-WebDAV managed stream upload failed}"
 			if [[ -n $_stream_fail_summary ]]; then
 				_stream_fail_reason="WebDAV stream fail $_stream_fail_summary"
@@ -16498,75 +16926,198 @@ _stream_download() {
 _restore_download_complete() (
     trap - EXIT
     umask 077
-    local _tmp _attempt=1 _rc _RESTORE_DOWNLOAD_TRANSIENT _size=""
+    local _tmp _attempt=1 _rc _RESTORE_DOWNLOAD_TRANSIENT _size="" _failure_rc=75
     _tmp=$(mktemp "$TMPDIR/.restore-item.XXXXXXXX") || exit 1
     trap 'rm -f -- "$_tmp"' EXIT
     _restore_stream_payload_size_from_raw_list_set "$1" && _size=$_RESTORE_RAW_SIZE_RET
     while :; do
-        _rc=0; _RESTORE_DOWNLOAD_TRANSIENT=0
+        _rc=0; _RESTORE_DOWNLOAD_TRANSIENT=0; _failure_rc=75
         _stream_download_once "$1" > "$_tmp" || _rc=$?
         if [[ $_rc = 0 && -n $_size && $(stat -c %s "$_tmp") != "$_size" ]]; then
-            _rc=75; _RESTORE_DOWNLOAD_TRANSIENT=1
+            _rc=75; _failure_rc=76; _RESTORE_DOWNLOAD_TRANSIENT=1
         fi
         if [[ $_rc = 0 ]]; then cat "$_tmp"; exit $?; fi
-        [[ $_RESTORE_DOWNLOAD_TRANSIENT = 1 ]] && _restore_item_reconnect "$1" "$_attempt" || exit "$_rc"
+        if [[ $_RESTORE_DOWNLOAD_TRANSIENT != 1 ]]; then
+            [[ ${2:-} != extract ]] || exit 1
+            exit "$_rc"
+        fi
+        if ! _restore_item_reconnect "$1" "$_attempt"; then
+            [[ ${2:-} != extract ]] || exit "$_failure_rc"
+            exit "$_rc"
+        fi
         _attempt=$((_attempt+1))
     done
 )
 
+# The extractor reports the failing stage. A validator or tar error can close
+# upstream pipes, so their stderr (including "Broken pipe") is not transport evidence.
+_restore_classify_extract_result() {
+    local _rc="$1" _rel="$2"
+    if _remote_stream_fatal_active; then return 126; fi
+    [[ $_rc != 0 ]] || return 0
+    case $_rc in
+    65) echoRgb "$name1 的封存成員路徑被拒絕，預期目錄與實際路徑已記入解包日誌" 0 ;;
+    66) echoRgb "$name1 的壓縮資料或 tar 格式不完整或無效，詳見解包日誌" 0 ;;
+    73) echoRgb "$name1 的 tar 解包失敗，請查看解包日誌中的原始錯誤" 0 ;;
+    *)
+        if _stream_download_remote_missing_hit "$_rel"; then
+            _speed_debug_log "RESTORE_PAYLOAD_REMOTE_MISSING app=$name1 rel=$_rel rc=$_rc"
+            echoRgb "$name1 缺少遠端檔案：$_rel" 0
+        elif [[ $_rc = 75 || $_rc = 76 ]]; then
+            local _why="遠端下載中斷"
+            [[ $_rc != 76 ]] || _why="遠端檔案長度與清單不符"
+            _remote_connectivity_fast_fail_notice "$_why，已停止本輪還原：$_rel" 0
+            _remote_stream_mark_fatal "$_rel" 126 0 "$_why"
+            return 126
+        elif [[ $_rc = 69 ]]; then
+            echoRgb "$name1 的遠端檔案讀取失敗，詳見下載日誌" 0
+        fi ;;
+    esac
+    return 1
+}
+
+# Internal clearing can acquire an app guard on a respawn. Only this token
+# crosses the pipeline boundary; archive bytes always stay in the pipe.
+_restore_adopt_clear_guard() {
+    local _guard_token
+    [[ -f $1.clear-guard ]] || return 0
+    IFS= read -r _guard_token < "$1.clear-guard" || return 1
+    case $_guard_token in ''|0|*[!0-9]*) return 1 ;; esac
+    CGROUP_FREEZER_APP_TOKEN="$_guard_token"
+    CGROUP_FREEZER_APP_IDLE_TOKEN=""
+    CGROUP_FREEZER_APP_PKG="$name2"
+    CGROUP_FREEZER_APP_LABEL="$name1"
+    CGROUP_FREEZER_APP_STAGE=restore_app_scope
+    _restore_lowrisk_guard_trimmed=0
+}
+
+_restore_after_header() {
+    local _ready _before_token _clear_rc=0 _tar_status=0
+    # mksh read consumes just the control line. Keep every other helper off tar stdin.
+    IFS= read -r _ready && [[ $_ready = SB-PACKAGE-OK ]] || return 66
+    case $FILE_NAME2 in
+    user|user_de)
+        _restore_adopt_clear_guard "$1" </dev/null || return 74
+        _before_token="${CGROUP_FREEZER_APP_TOKEN:-}"
+        _restore_internal_clear </dev/null || _clear_rc=$?
+        if [[ -n ${CGROUP_FREEZER_APP_TOKEN:-} && $CGROUP_FREEZER_APP_TOKEN != "$_before_token" ]]; then
+            printf '%s\n' "$CGROUP_FREEZER_APP_TOKEN" > "$1.clear-guard" || return 74
+        fi
+        [[ $_clear_rc = 0 ]] || return 74 ;;
+    data|obb)
+        [[ -n $_external_target ]] && _restore_external_policy prepare </dev/null || return 73 ;;
+    media)
+        _restore_package_path_valid "$name2" "$FILE_PATH" && rm -rf -- "$FILE_PATH/$name2" || return 73 ;;
+    *) return 73 ;;
+    esac
+    # Match the 64 KiB validator chunks to reduce reads on the extraction pipe.
+    tar "$2" - -b 128 -C "$FILE_PATH" || _tar_status=73
+    if [[ -n $_external_target ]]; then
+        _restore_external_finish </dev/null || _tar_status=73
+    fi
+    return "$_tar_status"
+}
+
+_restore_checked_tar() {
+    local _validator_rc _tar_rc _decoder_rc=0
+    if [[ -n ${3:-} ]]; then
+        zstd -d < "$3" | _speedscan_cmd tar-source-gated "$1" "$name2" | _restore_after_header "$1" "$2"
+        _decoder_rc=${PIPESTATUS[0]} _validator_rc=${PIPESTATUS[1]} _tar_rc=${PIPESTATUS[2]}
+    else
+        _speedscan_cmd tar-source-gated "$1" "$name2" | _restore_after_header "$1" "$2"
+        _validator_rc=${PIPESTATUS[0]} _tar_rc=${PIPESTATUS[1]}
+    fi
+    case $_tar_rc in 74) return 74 ;; esac
+    case $_validator_rc in 65|66) return "$_validator_rc" ;; esac
+    [[ $_tar_rc = 0 ]] || return "$_tar_rc"
+    [[ $_validator_rc = 0 && $_decoder_rc = 0 ]] || return 1
+}
+
 _restore_extract_item() (
     trap - EXIT
     set -o pipefail || exit 1
-    local _rel=$1 _dest=$2 _prefix=$3 _top=$4 _flags=$5 _attempt=1 _rc _dir _size=""
+    local _rel=$1 _dest=$2 _prefix=$3 _top=$4 _flags=$5 _attempt=1 _dir _size="" _failure_rc
     _dir=$(mktemp -d "$TMPDIR/.restore-extract.XXXXXXXX") || exit 1
     trap 'rm -f -- "$_dir/interrupted"; rmdir "$_dir"' EXIT
     _restore_stream_payload_size_from_raw_list_set "$_rel" && _size=$_RESTORE_RAW_SIZE_RET
     _extract_input() {
         local _RESTORE_DOWNLOAD_TRANSIENT=0 _read_rc=0
         _stream_download_once "$_rel" || _read_rc=$?
-        [[ $_RESTORE_DOWNLOAD_TRANSIENT != 1 ]] || : > "$_dir/interrupted"
+        [[ $_RESTORE_DOWNLOAD_TRANSIENT != 1 ]] || echo 75 > "$_dir/interrupted"
         return "$_read_rc"
     }
     _extract_checked_input() {
         if [[ -z $_size ]]; then _extract_input; return $?; fi
         _extract_input | _speedscan_cmd check-stream-size "$_size"
         local _source_rc=${PIPESTATUS[0]} _size_rc=${PIPESTATUS[1]}
-        if [[ $_source_rc = 0 && $_size_rc = 75 ]]; then : > "$_dir/interrupted"; fi
+        if [[ $_source_rc = 0 && $_size_rc = 75 ]]; then echo 76 > "$_dir/interrupted"; fi
         [[ $_source_rc = 0 ]] || return "$_source_rc"
         return "$_size_rc"
     }
     _extract_tar() {
+        if [[ ${_gate_app_tar:-0} = 1 && $_top != @apk ]]; then
+            _restore_checked_tar "$_prefix" "$_flags"
+            return $?
+        fi
         _speedscan_cmd tar-source-manifest "$_prefix" "$_top" | tar "$_flags" - -C "$_dest"
+        local _validator_rc=${PIPESTATUS[0]} _tar_rc=${PIPESTATUS[1]}
+        # A tar failure after validated output (or after it closes the pipe) belongs to extraction.
+        case $_validator_rc in
+        65) return 65 ;;
+        66) return 66 ;;
+        0|141) [[ $_tar_rc = 0 ]] || return 73 ;;
+        esac
+        [[ $_validator_rc = 0 ]] || return 1
+        return 0
     }
     _extract_payload() {
         case $_rel in
-        *.zst) zstd -d | _extract_tar ;;
-        *.tar) _extract_tar ;;
+        *.zst)
+            zstd -d | _extract_tar
+            local _decoder=${PIPESTATUS[0]} _sink=${PIPESTATUS[1]}
+            case $_sink in 65|73|74) return "$_sink" ;; esac
+            if [[ $_decoder != 0 ]]; then
+                # On ambiguous decoder failure, finish reading the GET so an early
+                # consumer close does not masquerade as a network short write.
+                cat >/dev/null
+                return 66
+            fi
+            return "$_sink" ;;
+        *.tar)
+            _extract_tar
+            local _sink=$?
+            # A format rejection may happen before EOF on an uncompressed tar too.
+            [[ $_sink != 66 ]] || cat >/dev/null
+            return "$_sink" ;;
         *) return 1 ;;
         esac
     }
-    # Merged destinations can already contain unrelated files. Complete the GET
-    # in private staging before touching them, so retry never clears that tree.
+    # Merged destinations use the pre-existing staged download and retry policy.
     if [[ $_top != @apk && ( ${MODDIR_NAME##*/} = Media || $FILE_NAME2 = thanox || $FILE_NAME2 = hma ) && -n ${_TRANSFER_BINDING:-} ]]; then
-        _stream_download "$_rel" | _extract_payload; exit $?
+        _restore_download_complete "$_rel" extract | _extract_payload
+        local _source=${PIPESTATUS[0]} _sink=${PIPESTATUS[1]}
+        case $_source in 75|76) exit "$_source" ;; esac
+        case $_sink in 65|73|74) exit "$_sink" ;; esac
+        [[ $_source = 0 ]] || exit 69
+        exit "$_sink"
     fi
     while :; do
-        _rc=0
-        _extract_checked_input | _extract_payload || _rc=$?
-        [[ -f $_dir/interrupted && -n ${_TRANSFER_BINDING:-} ]] || exit "$_rc"
-        case $_top in
-        @apk) find "$_dest" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + || exit 1 ;;
-        *)  if [[ -n ${_external_target:-} ]]; then _restore_external_policy prepare >&2 || exit 1
-            else
-                _restore_package_path_valid "$name2" "$_dest" || exit 1
-                case $FILE_NAME2 in
-                user|user_de) _restore_internal_clear >&2 || exit 1 ;;
-                media|data|obb) rm -rf -- "$_dest/$name2" || exit 1 ;;
-                *) exit 1 ;;
-                esac
-            fi ;;
-        esac
-        _restore_item_reconnect "$_rel" "$_attempt" || exit 75
+        _extract_checked_input | _extract_payload
+        local _source=${PIPESTATUS[0]} _sink=${PIPESTATUS[1]}
+        case $_sink in 65|73|74) exit "$_sink" ;; esac
+        if [[ ! -f $_dir/interrupted ]]; then
+            [[ $_source = 0 ]] || exit 69
+            exit "$_sink"
+        fi
+        IFS= read -r _failure_rc < "$_dir/interrupted" || exit 1
+        [[ -n ${_TRANSFER_BINDING:-} ]] || exit "$_failure_rc"
+        # App retries re-enter the header gate before clearing the previous attempt.
+        if [[ $_top = @apk ]]; then
+            find "$_dest" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + || exit 1
+        elif [[ ${_gate_app_tar:-0} != 1 ]]; then
+            exit 1
+        fi
+        _restore_item_reconnect "$_rel" "$_attempt" || exit "$_failure_rc"
         rm -f -- "$_dir/interrupted" || exit 1
         _attempt=$((_attempt+1))
     done
@@ -17537,7 +18088,7 @@ remote_setup() {
 			fi
 		fi
 		if [[ $remote_stream = 1 ]]; then
-            if [[ ${_prescan_bound:-0} != 1 ]]; then _remote_netwatch_start transfer || return 1; fi
+            if [[ ${_prescan_bound:-0} != 1 ]]; then _remote_netwatch_start transfer upload_trace || return 1; fi
         else
             _remote_netwatch_start
         fi
@@ -17582,6 +18133,7 @@ remote_setup() {
 					exit 1
 				fi
 			fi
+			_tcp_trace_join
 		elif [[ $remote_keep_local = true ]]; then
 			echoRgb "備份完成後將自動上傳到遠端 (保留本地檔案)" "3"
 		else
@@ -18316,17 +18868,16 @@ remote_list_backups() {
 	if [[ ${_appdetails_bundle_present:-0} = 1 ]]; then
 		local _icon_root
 		_icon_root="$(umask 077; mktemp -d "$TMPDIR/remote-icons.XXXXXXXX")"
-		if [[ -n $_icon_root ]]; then
-			# One known bundle only; limit the optional network child to 10 seconds.
-			if ( local SPEEDBACKUP_ICON_READ_TIMEOUT=1
-				_appdetails_bundle_download_extract_try "$target_dir" "$_icon_root/extracted" "remote-list-icons" "$_appdetails_bundle_found_rel" "$_icon_root/bundle.tar.zst" direct
-			); then
-				_speedscan_cmd selection-web --icon-map "$out" "$_icon_root/extracted" 2>>${SPEED_DEBUG_ERR_LOG:-/dev/null} || true
-                _selection_timeline_cache "$out" "$_icon_root/extracted" ||
-                _speed_debug_log "TIMELINE_SELECTION_METADATA_CACHE_FAILED mode=remote"
-			fi
+		[[ -n $_icon_root ]] || return 1
+		if ! _appdetails_bundle_download_extract_try "$target_dir" "$_icon_root/extracted" "remote-list-icons" "$_appdetails_bundle_found_rel" "$_icon_root/bundle.tar.zst" direct ||
+			! _speedscan_cmd selection-web --icon-map "$out" "$_icon_root/extracted"; then
 			rm -rf "$_icon_root"
+			return 1
 		fi
+		_selection_timeline_cache "$out" "$_icon_root/extracted" || _speed_debug_log "TIMELINE_SELECTION_METADATA_CACHE_FAILED mode=remote"
+		rm -rf "$_icon_root"
+	else
+		_speedscan_cmd selection-web --loose-coverage "$out" "$_payload_fallback_file" || return 1
 	fi
     rm -f "$out_tmp" "$sub_listing" "$media_payloads" "$media_payloads_raw" "$media_payloads_candidates" "$media_json" "$media_json_keys" "$_payload_fallback_file"
     return 0
@@ -19015,6 +19566,7 @@ _remote_download_webdav_impl() {
 }
 
 _remote_netwatch_finish() {
+	_tcp_trace_teardown
     if [[ -n ${_TRANSFER_BINDING:-} && -n ${SPEEDBACKUP_REMOTE_HEALTH_DIR:-} ]]; then
         rm -f "$SPEEDBACKUP_REMOTE_HEALTH_DIR/transfer-peer" "$SPEEDBACKUP_REMOTE_HEALTH_DIR/transfer-active"
     fi
@@ -19033,7 +19585,7 @@ _remote_netwatch_finish() {
 	fi
 	_owned_schedule_pending
 	_remote_netwatch_report
-	_remote_netwatch_stop
+	_remote_netwatch_stop_workers
 }
 
 # trap EXIT 觸發的遠端上傳函數
@@ -19550,14 +20102,16 @@ if [[ -f $tools_path/soc.json ]]; then
 	if _soc_json_read_info "$tools_path/soc.json" "$Socname" "$_soc_out"; then
 		DEVICE_NAME="$(awk -F'\t' '$1=="DEVICE"{print $2; exit}' "$_soc_out")"
 		RAMINFO="$(awk -F'\t' '$1=="RAM"{print $2; exit}' "$_soc_out")"
+		_SPEEDBACKUP_ROM="$(awk -F'\t' '$1=="ROM"{print $2; exit}' "$_soc_out")"
 		_speed_debug_log "DEVICE_SOC_SOURCES $(awk -F'\t' '$1=="SOC_SOURCES"{print $2; exit}' "$_soc_out")"
 	else
 		DEVICE_NAME="未知"
 		RAMINFO="未知"
+		_SPEEDBACKUP_ROM=""
 	fi
 	rm -f "$_soc_out" 2>/dev/null
 	unset _soc_out
-	_speed_debug_log "DEVICE_SOC query=$Socname processor=$DEVICE_NAME ram=$RAMINFO"
+	_speed_debug_log "DEVICE_SOC query=$Socname processor=$DEVICE_NAME ram=$RAMINFO rom=${_SPEEDBACKUP_ROM:-unknown}"
 	[[ $DEVICE_NAME = null || $DEVICE_NAME = "" ]] && DEVICE_NAME="未知"
 	[[ $RAMINFO = null || $RAMINFO = "" ]] && RAMINFO="未知"
 else
@@ -19695,6 +20249,11 @@ _speedbackup_select_runtime_user() {
     return 0
 }
 _SPEEDBACKUP_CONF_USER="${user:-}"
+if [[ -n ${SPEEDBACKUP_SCHEDULE_ID:-} && -z ${user:-} ]]; then
+    case $SPEEDBACKUP_SCHEDULE_ID in *[!a-f0-9-]*) exit 65 ;; esac
+    read -r _ _ _ _ user _ < "$SPEEDBACKUP_FILES/.speedbackup/schedule/$SPEEDBACKUP_SCHEDULE_ID/rule" || exit 65
+    case $user in ''|*[!0-9]*) exit 65 ;; esac
+fi
 _speedbackup_select_runtime_user || exit $?
 unset LD_LIBRARY_PATH
 #因接收USER_ID環境變量問題故將函數放在此處
@@ -20027,7 +20586,20 @@ remote_smb_write_precheck() {
 	: > "$_script" || { rm -f "$_probe_local" 2>>${SPEED_DEBUG_ERR_LOG:-/dev/null}; return 1; }
 	_smb_mkdirs_script_append "$_base" "$_script"
 	_out="$(_smb_cmd_common < "$_script" 2>&1)"; _rc=$?
-	if [[ $_rc != 0 ]] || _smb_output_has_error "$_out"; then rm -f "$_probe_local" "$_script"; return 1; fi
+	if [[ $_rc != 0 ]] || _smb_output_has_error "$_out"; then
+		local _why=exit_code
+		[[ $_rc != 0 ]] || _why=output_match
+		_speed_debug_log "SMB_WRITE_PREFLIGHT_FAIL stage=mkdir rc=$_rc reason=$_why"
+		if _remote_raw_log_path_set remote_smb_write_precheck.log; then
+			{
+				printf 'BEGIN stage=mkdir rc=%s reason=%s\n' "$_rc" "$_why"
+				print -r -- "$_out" | sed -E 's#://[^/@[:space:]]+:[^/@[:space:]]+@#://[REDACTED]@#g; s/(password[[:space:]]*=[[:space:]]*).*/\1[REDACTED]/I; s/(-U[[:space:]]*[^% ]+%)[^ ]+/\1[REDACTED]/g'
+				print -r -- 'END stage=mkdir'
+			} 2>/dev/null >> "$_REMOTE_RAW_LOG_PATH" || :
+		fi
+		rm -f "$_probe_local" "$_script"
+		return 1
+	fi
 	: > "$_script"
 	_base_bslash="${_base//\//\\}"
 	[[ -z $_base_bslash ]] && _base_bslash="\\"
@@ -21651,6 +22223,7 @@ _timeline_cmd() (
     rm -f "$_timeline_err"
     if [[ $_timeline_rc != 0 && ( $_timeline_operation = restore-archive || $_timeline_operation = check-archive ) ]]; then
         case $_timeline_reason in
+            snapshot_schema_mismatch_*) _timeline_result_note "Google 地圖時間軸匯入失敗：備份與手機的資料庫結構不同。" 0 ;;
             timeline_destination_changed_retry) echoRgb "合併準備期間，手機上的時間軸已更新；本次未寫入，請重新恢復。" 0 ;;
             timeline_merge_*reference*|timeline_identity_reference_unsupported|timeline_origin_reference_unsupported) echoRgb "時間軸紀錄存在無法安全重映射的關聯；本次未寫入，請保留備份與錯誤日誌。" 0 ;;
             timeline_*space_insufficient) echoRgb "時間軸恢復所需的暫存空間不足；請釋放空間後重試。" 0 ;;
@@ -21658,6 +22231,11 @@ _timeline_cmd() (
     fi
     return "$_timeline_rc"
 )
+
+_timeline_result_note() {
+    echoRgb "$1" "$2"
+    _speedscan_cmd console-result note "$1" >/dev/null 2>&1 || true
+}
 
 # Maps Timeline is a data sidecar, never a replacement for Maps APK/user archives.
 _maps_timeline_retire_old() {
@@ -21926,7 +22504,7 @@ _maps_timeline_restore_impl() {
     [[ -s $_archive ]] || { echoRgb "Google 地圖時間軸附加檔遺失。" 0; return 1; }
     echoRgb "恢復前請記得開啟目的 Google 帳號的時間軸，否則恢復後可能看不到歷史紀錄。" 1
     _sources="$TMPDIR/.timeline_sources_${$}_$RANDOM" _targets="$TMPDIR/.timeline_targets_${$}_$RANDOM" _plan="$TMPDIR/.timeline_plan_${$}_$RANDOM"
-    local _source _label _target _used="" _planned=0 _completed=0 _automatic=0 _skipped=0
+    local _source _label _target _used="" _planned=0 _completed=0 _unmatched=0 _unselected=0 _skipped=0
     if ! _timeline_cmd sources "$_archive" > "$_sources" || ! _timeline_cmd accounts > "$_targets"; then
         rm -f "$_sources" "$_targets"; return 1
     fi
@@ -21948,17 +22526,16 @@ _maps_timeline_restore_impl() {
     else
         # Restore only the intersection of backup and currently logged-in identities.
         # Never remap an absent account to another account.
-        _automatic=$(awk -F '\t' 'FILENAME==ARGV[1] {if($1!="") seen[$1]++;next} $1!="" && seen[$1]==1 {n++} END {print n+0}' "$_targets" "$_sources") || return 1
         # Resolve the complete plan before any write. Identity hashes, not display
         # names, authorize automatic matches; two sources may never replace one target.
         while IFS="$SB_TAB" read -r _source _label <&3; do
             [[ -n $_source ]] || continue
             if [[ $_MAPS_TIMELINE_MODE = account ]] && ! printf '%s\n' "$_choice_aliases" | grep -Fxq "$_source"; then
-                _skipped=$((_skipped + 1)); continue
+                _unselected=$((_unselected + 1)); continue
             fi
             _target=$(awk -F '\t' -v id="$_source" '$1==id {n++;value=$1} END{if(n==1)print value;else if(n>1)exit 1}' "$_targets") || { rm -f "$_sources" "$_targets" "$_plan"; return 1; }
             if [[ -z $_target ]]; then
-                _skipped=$((_skipped + 1))
+                _unmatched=$((_unmatched + 1))
                 continue
             fi
             case "|$_used|" in *"|$_target|"*) echoRgb "多個時間軸來源不能覆寫同一目的帳號，已停止匯入。" 0; rm -f "$_sources" "$_targets" "$_plan"; return 1 ;; esac
@@ -21968,13 +22545,20 @@ _maps_timeline_restore_impl() {
         done 3< "$_sources"
     fi
     rm -f "$_sources" "$_targets"
+    _skipped=$((_unmatched + _unselected))
+    _speed_debug_log "TIMELINE_RESTORE_PLAN mode=$_MAPS_TIMELINE_MODE planned=$_planned unmatched=$_unmatched unselected=$_unselected"
+    if [[ $_unselected -gt 0 ]]; then
+        _timeline_result_note "Google 地圖時間軸：已略過 $_unselected 個不屬於指定帳號的來源。" 3
+    fi
+    if [[ $_unmatched -gt 0 ]]; then
+        _timeline_result_note "Google 地圖時間軸：已略過 $_unmatched 個來源，未能與此裝置的 Google 帳號識別碼配對。" 3
+    fi
     if [[ $_planned = 0 && $_MAPS_TIMELINE_MODE != match ]]; then
         echoRgb "指定帳號在此備份中沒有可對應的時間軸；本次未寫入，請重新選擇恢復方式。" 0
         _speed_debug_log "TIMELINE_RESTORE_FAILED reason=selected_account_source_unmatched"
         _operation_problem timeline_account_source_unmatched; rm -f "$_plan"; return 1
     fi
-    [[ $_planned -gt 0 ]] || { echoRgb "時間軸來源帳號皆未登入，已略過恢復；備份保持不變。" 3; _speed_debug_log "TIMELINE_RESTORE_SKIPPED reason=no_matching_logged_in_account skipped=$_skipped"; rm -f "$_plan"; return 0; }
-    [[ $_skipped = 0 ]] || echoRgb "已略過 $_skipped 個未登入此裝置的時間軸來源帳號。" 3
+    [[ $_planned -gt 0 ]] || { _speed_debug_log "TIMELINE_RESTORE_SKIPPED reason=no_matching_logged_in_account skipped=$_skipped"; rm -f "$_plan"; return 0; }
     echoRgb "隨 Google 地圖恢復時間軸..." 3
     if [[ -f ${SPEEDBACKUP_FILES}/.speedbackup_timeline/pending-${user:-0}.json || -f ${SPEEDBACKUP_FILES}/.speedbackup/timeline/pending-${user:-0}.json ]]; then
         _timeline_cmd recover || { rm -f "$_plan"; return 1; }
@@ -21998,7 +22582,7 @@ _maps_timeline_restore_impl() {
     _speed_debug_log "TIMELINE_RESTORE_ACCOUNTS planned=$_planned completed=$_completed skipped=$_skipped rc=$_rc identityMatch=selector"
     if [[ $_rc != 0 ]]; then
         _operation_problem timeline_restore_incomplete
-        echoRgb "時間軸已完成 $_completed / $_planned 個帳號，已略過 $_skipped 個未登入來源；失敗帳號請依回滾狀態處理，後續帳號未寫入。已完成帳號為獨立交易，不會整批回滾。" 0
+        echoRgb "時間軸已完成 $_completed / $_planned 個帳號，已略過 $_skipped 個來源；失敗帳號請依回滾狀態處理，後續帳號未寫入。已完成帳號為獨立交易，不會整批回滾。" 0
         if [[ -f ${SPEEDBACKUP_FILES}/.speedbackup_timeline/pending-${user:-0}.json || -f ${SPEEDBACKUP_FILES}/.speedbackup/timeline/pending-${user:-0}.json ]]; then
             echoRgb "Google 地圖時間軸恢復未完成，待修復快照仍保留。" 0
         else
@@ -22007,7 +22591,7 @@ _maps_timeline_restore_impl() {
         return "$_rc"
     fi
     [[ ${_RESTORE_STREAM:-0} != 1 ]] || rm -f "$_archive"
-    echoRgb "Google 地圖時間軸恢復完成：$_completed 個帳號，略過 $_skipped 個未登入來源。" 1
+    echoRgb "Google 地圖時間軸恢復完成：$_completed 個帳號，略過 $_skipped 個來源。" 1
 }
 
 _telephony_cmd() (
@@ -22138,7 +22722,7 @@ _telephony_generations_cleanup() {
 _webui_overlay_item() {
     local _k="$1" _c="${2:--}" _p="${3:--}" _l="${4:-}" _j="${5:-}" _ic=""
     _l="${_l//$'\n'/ }"; _l="${_l//$'\r'/ }"
-    printf 'WEBUI_EVENT OVERLAY_ITEM\t%s\t%s\t%s\t%s\n' "$_k" "$_c" "$_p" "$_l"
+    printf 'WEBUI_EVENT OVERLAY_ITEM\t%s\t%s\t%s\t%s\t%s\n' "$_k" "$_c" "$_p" "${_l//$'\t'/ }" "${USER_ID:-${user:-0}}"
     if [[ $_k = restore_app && -n $_j && -f $_j && -n $_p && $_p != - ]]; then
         _ic="$(awk -F'"' '/"icon_png_base64"/{for(i=1;i<NF;i++){if($i=="icon_png_base64"){v=$(i+2);if(length(v)>32){print v;exit}}}}' "$_j" 2>/dev/null)"
         [[ -n $_ic && ${#_ic} -le 65536 ]] && printf 'WEBUI_EVENT OVERLAY_ICON\t%s\t%s\n' "$_p" "$_ic"
@@ -22962,7 +23546,8 @@ remote_stream_early_hard_precheck() {
 		_speed_debug_normal_finish_pack 1
 		exit 1
 	fi
-    _remote_netwatch_start transfer || return 1
+    _remote_netwatch_start transfer upload_trace || return 1
+    _tcp_trace_join
     [[ -z ${_TRANSFER_BINDING:-} ]] || _prescan_bound=1
 	echoRgb "真串流早期連線檢查通過 ($REMOTE_HOST:$REMOTE_PORT)" "1"
 	return 0
@@ -24683,7 +25268,8 @@ EOF
 				esac
 				[[ ${Backup_Mode:-false} = true ]] || continue
 				for _special_path in $_special_pattern; do
-					[[ -d $_special_path ]] || continue
+					[[ -d $_special_path && ! -L $_special_path ]] || continue
+					case $_special_path in *$'\t'*|*$'\n'*|*$'\r'*) continue ;; esac
 					printf '%s\t%s\t%s\n' "$_special_pkg" "$_special_type" "$_special_path" >> "$_ss_manifest"
 					_rows=$((_rows + 1))
 				done
@@ -32474,8 +33060,12 @@ _backup_data_impl() {
 	# 如果啟用遠程備份，從遠端獲取 app_details.json 進行對比
 	# Resolve the data entry's fingerprint after its actual path is known.
 	# Keep it in this function's scope for comparison AND successful metadata writes.
-	_backup_fingerprint_get "$name2" "$1" "$data_path"
-	_current_fp="$_BACKUP_FINGERPRINT_RET"
+	if [[ -n ${_cfg_size:-} ]]; then
+		_current_fp="$_cfg_fp"
+	else
+		_backup_fingerprint_get "$name2" "$1" "$data_path"
+		_current_fp="$_BACKUP_FINGERPRINT_RET"
+	fi
 	local _remote_data_checked=0
 	if [[ -n $remote_type ]]; then
 		local remote_app_details="$TMPDIR/.remote_app_details_$$"
@@ -33200,7 +33790,7 @@ Release_data() {
 
 Release_data_traced_impl() {
 	local _TAR_PROGRESS_EXTRACT_TOTAL="" uid=""
-	local _external_target="" _external_backing="" _external_backend="" _external_prepared=0
+	local _external_target="" _external_backing="" _external_backend="" _gate_app_tar=0
 	tar_path="$1"
 	local _publication_base="${tar_path%.zst}"
 	_publication_base="${_publication_base%.incomplete}"
@@ -33392,25 +33982,12 @@ Release_data_traced_impl() {
 						rm -rf -- "$_restore_old" || { result=1; return 1; }
 					done ;;
 				esac
-				if [[ -n $_external_target ]]; then
-					if ! _restore_external_policy prepare; then
-						result=1; return 1
-					fi
-					_external_prepared=1
-				else
 				case $FILE_NAME2 in
-                user|user_de)
-                    if ! _restore_internal_clear; then
-                        result=1; _RESTORE_APP_UNSAFE=1
-                        echoRgb "$name1/$FILE_NAME2 內部資料清理或靜止確認失敗；已停止此應用剩餘資料恢復，請勿視為恢復成功" 0
-                        _speed_debug_log "RESTORE_INTERNAL_CLEAR_FAILED package=$name2 payload=$FILE_NAME2 action=abort-app-no-extract"
-                        return 1
-                    fi ;;
-                *) rm -rf -- "$FILE_PATH/$name2" || { result=1; return 1; } ;;
-                esac
-				fi
+				user|user_de|data|obb|media) _gate_app_tar=1 ;;
+				*) rm -rf -- "$FILE_PATH/$name2" || { result=1; return 1; } ;;
+				esac
 			fi
-			_restore_trace_mark target_delete
+			_restore_trace_mark target_checked
 			_restore_source_prefix
 			local _source_prefix="$_RESTORE_SOURCE_PREFIX" _source_mode=ignore _source_owner=ignore _source_mtime=ignore
 			local _source_top="$name2"
@@ -33464,18 +34041,8 @@ Release_data_traced_impl() {
 				_speed_time_refresh; _stream_stage_t3="${SPEEDBACKUP_NOW_MS:-0}"
 				_stream_stage_t2="${REMOTE_STREAM_LAST_EVENT_MS:-$_stream_stage_t3}"
 				_restore_trace_mark pipeline_wait
-				if [[ $_RESTORE_STREAM = 1 ]] && _remote_stream_fatal_active; then
-					_speed_debug_log "STREAM_RESTORE_EXTRACT_REMOTE_FATAL app=${name1:-} file=$FILE_NAME src=${_STREAM_SRC:-} result=$result"
-					result=126
-				elif [[ $result != 0 ]] && _stream_download_remote_missing_hit "${_STREAM_SRC:-}"; then
-					_speed_debug_log "RESTORE_PAYLOAD_REMOTE_MISSING app=${name1:-} package=${name2:-} entry=$FILE_NAME2 rel=${_STREAM_SRC:-} action=download_missing_failed rc=$result"
-					echoRgb "$name1 缺少遠端檔案 $FILE_NAME，已略過此 payload 並繼續恢復" "0"
-					result=1
-				elif [[ $result != 0 ]] && _remote_extract_log_transport_failure "$_stream_extract_raw_log"; then
-					_remote_connectivity_fast_fail "stream_restore_extract" "${_STREAM_SRC:-}" "extract_short_read_or_transport" || true
-					_remote_stream_mark_fatal "${_STREAM_SRC:-}" 126 0 "restore stream extract transport failure; fast-fail without retry"
-					_speed_debug_log "STREAM_RESTORE_EXTRACT_TRANSPORT_FATAL app=${name1:-} package=${name2:-} file=$FILE_NAME src=${_STREAM_SRC:-} rc=$result"
-					result=126
+				if [[ $result != 74 ]]; then
+					_restore_classify_extract_result "$result" "$_STREAM_SRC"; result=$?
 				fi
 				_restore_trace_mark result_classify
 				_restore_stream_perf_stage_record "$_stream_extract_tag" "${name1:-}" "${name2:-}" "$FILE_NAME2" "${_STREAM_SRC:-}" "$_stream_perf_bytes" "$_stream_stage_t0" "$_stream_stage_t1" "$_stream_stage_t2" "$_stream_stage_t3"
@@ -33494,10 +34061,17 @@ Release_data_traced_impl() {
 				_speed_time_refresh; _extract_raw_start="${SPEEDBACKUP_NOW_MS:-0}"; local _extract_profile_start="$_extract_raw_start"; case $_extract_raw_start in ''|*[!0-9]*) _extract_raw_start="0" ;; esac
 				_local_raw_debug_begin_set extract "kind=data file=$tar_path name=$FILE_NAME dest=$FILE_PATH ext=${FILE_NAME##*.} size=$_extract_size"
 				_extract_raw_log="$_LOCAL_RAW_DEBUG_LOG_RET"
-				case ${FILE_NAME##*.} in
-				zst) ( set -o pipefail 2>/dev/null; zstd -d < "$tar_path" 2>>"$_extract_raw_log" | _speedscan_cmd tar-source-manifest "$_source_prefix" "$_source_top" 2>>${SPEED_DEBUG_ERR_LOG:-/dev/null} | tar -xmpf - -C "$FILE_PATH" 2>>"$_extract_raw_log" ) ;;
-				tar) ( set -o pipefail 2>/dev/null; local _flags=-amxf; [[ ${MODDIR_NAME##*/} != Media ]] || _flags=-axf; _speedscan_cmd tar-source-manifest "$_source_prefix" "$_source_top" < "$tar_path" 2>>${SPEED_DEBUG_ERR_LOG:-/dev/null} | tar "$_flags" - -C "$FILE_PATH" 2>>"$_extract_raw_log" ) ;;
-				esac
+				if [[ $_gate_app_tar = 1 ]]; then
+					case ${FILE_NAME##*.} in
+					zst) _restore_checked_tar "$_source_prefix" -xmpf "$tar_path" 2>>"$_extract_raw_log" ;;
+					tar) _restore_checked_tar "$_source_prefix" -amxf < "$tar_path" 2>>"$_extract_raw_log" ;;
+					esac
+				else
+					case ${FILE_NAME##*.} in
+					zst) ( set -o pipefail 2>/dev/null; zstd -d < "$tar_path" 2>>"$_extract_raw_log" | _speedscan_cmd tar-source-manifest "$_source_prefix" "$_source_top" 2>>${SPEED_DEBUG_ERR_LOG:-/dev/null} | tar -xmpf - -C "$FILE_PATH" 2>>"$_extract_raw_log" ) ;;
+					tar) ( set -o pipefail 2>/dev/null; local _flags=-amxf; [[ ${MODDIR_NAME##*/} != Media ]] || _flags=-axf; _speedscan_cmd tar-source-manifest "$_source_prefix" "$_source_top" < "$tar_path" 2>>${SPEED_DEBUG_ERR_LOG:-/dev/null} | tar "$_flags" - -C "$FILE_PATH" 2>>"$_extract_raw_log" ) ;;
+					esac
+				fi
 				result=$?
 				_local_raw_debug_end extract "$_extract_raw_log" "$result" "$_extract_raw_start" "kind=data dest=$FILE_PATH"
 				_restore_perf_timing_done "payload_extract" "$_extract_profile_start" "app=${name1:-} package=${name2:-} payload=$FILE_NAME2 stream=0 file=$tar_path size=${_extract_size:-0} rc=$result dest=$FILE_PATH"
@@ -33508,9 +34082,12 @@ Release_data_traced_impl() {
 			result=1
 			Set_back_1
 		fi
-		if [[ $_external_prepared = 1 ]]; then
-			# Repair even after extraction failure; never replace its failure with success.
-			_restore_external_finish || { [[ $result != 0 ]] || result=1; }
+		if [[ $_gate_app_tar = 1 && ( $FILE_NAME2 = user || $FILE_NAME2 = user_de ) ]]; then
+			if ! _restore_adopt_clear_guard "$_source_prefix" || [[ $result = 74 ]]; then
+				result=1; _RESTORE_APP_UNSAFE=1
+				echoRgb "$name1/$FILE_NAME2 內部資料清理或靜止確認失敗；已停止此應用剩餘資料恢復，請勿視為恢復成功" 0
+				_speed_debug_log "RESTORE_INTERNAL_CLEAR_FAILED package=$name2 payload=$FILE_NAME2 action=abort-app-no-extract"
+			fi
 		fi
 		_restore_trace_mark external_finish
 		_process_observer_stop_current "$result" || true
@@ -33561,7 +34138,7 @@ Release_data_traced_impl() {
 				:
 				;;
 			thanox)
-				for _td in $(find "/data/system" -maxdepth 1 -type d -name "thanos*" 2>>${SPEED_DEBUG_ERR_LOG:-/dev/null}); do _restore_restorecon_timed "$_td" "thanox"; done
+				for _td in /data/system/thanos*; do [[ -d $_td && ! -L $_td ]] || continue; _restore_restorecon_timed "$_td" "thanox"; done
 				echo_log "selinux上下文設置" && echoRgb "警告 thanox配置恢復後務必重啟\n 否則不生效" "0"
 				;;
 			hma)
@@ -34724,15 +35301,7 @@ installapk() {
 		) & _apk_stream_extract_pid=$!
 		_remote_stream_wait_pid_busy_abortable "$_apk_stream_extract_pid" "$_apk_stream_extract_msg" "stream_extract_apk" "" 1 "$_apk_stream_event_fifo"
 		result=$?
-		if [[ $_RESTORE_STREAM = 1 ]] && _remote_stream_fatal_active; then
-			_speed_debug_log "STREAM_RESTORE_APK_EXTRACT_REMOTE_FATAL app=${name1:-} src=${_STREAM_APK_SRC:-} result=$result"
-			result=126
-		elif [[ $result != 0 ]] && _remote_extract_log_transport_failure "$_apk_stream_extract_raw_log"; then
-			_remote_connectivity_fast_fail "stream_restore_apk_extract" "${_STREAM_APK_SRC:-}" "apk_extract_short_read_or_transport" || true
-			_remote_stream_mark_fatal "${_STREAM_APK_SRC:-}" 126 0 "restore apk stream transport failure; fast-fail without retry"
-			_speed_debug_log "STREAM_RESTORE_APK_EXTRACT_TRANSPORT_FATAL app=${name1:-} package=${name2:-} src=${_STREAM_APK_SRC:-} rc=$result"
-			result=126
-		fi
+		_restore_classify_extract_result "$result" "$_STREAM_APK_SRC"; result=$?
 		_local_raw_debug_end extract "$_apk_stream_extract_raw_log" "$result" "$_apk_stream_extract_raw_start" "kind=apk-stream dest=$_apk_stage"
 		_restore_perf_timing_done "apk_extract" "$_apk_stream_profile_start" "app=${name1:-} package=${name2:-} stream=1 src=${_STREAM_APK_SRC:-} rc=$result dest=$_apk_stage"
 		_restore_elapsed_ms_set "$_apk_stream_profile_start"; RESTORE_APK_TIMING_EXTRACT_MS="$_RESTORE_ELAPSED_MS"
@@ -36306,7 +36875,7 @@ Set_screen_pause_seconds () {
 			if [[ ${_DISPLAY_TIMEOUT_PRESERVED_EXTERNAL:-0} = 1 ]]; then
 			    echoRgb "息屏時間已被外部更改，保留目前設定" "3"
 			else
-			    echo_log "已還原無操作息屏時間" "0"
+			    echo_log "已還原無操作息屏時間" "" 0
 			fi
 			_DISPLAY_RESTORE_DONE=1
 		else
@@ -37418,6 +37987,11 @@ $txt
 EOF_APP_INDEX
 	# Both dispatchers execute this same loop. A worker supplies its own index
 	# as the limit, while the serial caller processes the whole selection.
+	local _expected_appdetails=""
+	if [[ ${remote_stream:-0} = 1 && -n ${remote_type:-} ]]; then
+		_expected_appdetails="$TMPDIR/.appdetails_expected"
+		: > "$_expected_appdetails" || return 1
+	fi
 	_backup_run_indexed_apps() {
 	while [[ $i -le $1 ]]; do
 		_backup_guard_abort_if_invalid
@@ -37513,8 +38087,11 @@ EOF_APP_INDEX
 				Backup_folder="$TMPDIR/.stream_stage/$name1"
 				app_details="$Backup_folder/app_details.json"
 			fi
+			if [[ -n $_expected_appdetails && $nobackup != true ]]; then
+				printf '%s\t%s\n' "$name1" "$name2" >> "$_expected_appdetails" || return 1
+			fi
 			_app_fast_skipped=0
-			if [[ $remote_stream = 1 && -n $remote_type && $nobackup != true && $name2 != com.google.android.apps.maps ]] && _remote_app_fast_skip_ok "$name1"; then
+			if [[ $remote_stream = 1 && -n $remote_type && $nobackup != true && $name2 != com.google.android.apps.maps ]] && _remote_app_fast_skip_ok "$name1" && _appdetails_bundle_remote_json_path_value "$name1" && [[ -s $_APPDETAILS_REMOTE_JSON_PATH ]]; then
 				_speed_time_refresh; starttime2="${SPEEDBACKUP_NOW_SEC:-0}"
 				result=0
 				_backup_mark_done_pkg
@@ -37523,8 +38100,7 @@ EOF_APP_INDEX
 				echoRgb "整個應用無變化(遠端備份無變化) 快速跳過" "2"
 				_speed_debug_log "STREAM_APP_FAST_SKIP_UNCHANGED app=$name1 package=$name2 source=fast_prescan"
 				# single-stage bundle 直接保留未變更 App 的舊 JSON，避免整包覆蓋後遺失 metadata。
-				_remote_json_file="$(_appdetails_bundle_remote_json_path "$name1")"
-				[[ -s $_remote_json_file ]] && _appdetails_bundle_stage_one "$name1" "$name2" "$_remote_json_file" || true
+				_appdetails_bundle_stage_one "$name1" "$name2" "$_APPDETAILS_REMOTE_JSON_PATH" || return 1
 				endtime 2 "$name1 備份" "3"
 				_app_fast_skipped=1
 			fi
@@ -37636,8 +38212,8 @@ EOF_APP_INDEX
                             if ! _backup_remote_stream_fatal_payloads_active "$name1" "$name2" "before_user_de"; then Backup_data "user_de"; fi
                             _maps_timeline_backup || { _operation_problem timeline_backup_failed; result=1; }
     					}
-    					[[ $name2 = github.tornaco.android.thanos ]] && { if ! _backup_remote_stream_fatal_payloads_active "$name1" "$name2" "before_thanox"; then Backup_data "thanox" "$(find "/data/system" -maxdepth 1 -type d -name "thanos*" 2>>${SPEED_DEBUG_ERR_LOG:-/dev/null})"; fi; }
-    					[[ $name2 = org.frknkrc44.hma_oss ]] && { if ! _backup_remote_stream_fatal_payloads_active "$name1" "$name2" "before_hma"; then Backup_data "hma" "$(find "/data/misc" -maxdepth 1 -type d -name "hide_my_applist_*" 2>>${SPEED_DEBUG_ERR_LOG:-/dev/null})"; fi; }
+    					[[ $name2 = github.tornaco.android.thanos ]] && { if ! _backup_remote_stream_fatal_payloads_active "$name1" "$name2" "before_thanox"; then _backup_entry_call thanox _backup_config_impl thanox /data/system "thanos*" 1; fi; }
+    					[[ $name2 = org.frknkrc44.hma_oss ]] && { if ! _backup_remote_stream_fatal_payloads_active "$name1" "$name2" "before_hma"; then _backup_entry_call hma _backup_config_impl hma /data/misc "hide_my_applist_*" 0; fi; }
     				fi
     			fi
     			_backup_perf_clock; _app_perf_meta="$_BACKUP_PERF_MS"
@@ -37673,11 +38249,11 @@ EOF_APP_INDEX
 					_appdetails_remove_if_empty "$app_details"
 					echoRgb "$name1 本輪備份或上傳未完成，不更新遠端 json (下次將重新備份此應用)" "0"
 				fi
-			elif [[ $remote_stream = 1 && -n $remote_type && -f $app_details ]]; then
+			elif [[ $remote_stream = 1 && -n $remote_type && $nobackup != true && $_app_fast_skipped != 1 ]]; then
 				# app_details 改為 single-stage bundle-only。每 App 只暫存到 bundle staging，應用階段結束、Media 之前一次上傳 app_details_bundle.tar.zst。
 				# 不再逐 App 上傳 $name1/app_details.json，也不下載舊單檔 JSON merge；遠端舊值只來自備份前 bundle 快取。
-				if _appdetails_finalize_stage_one "$name1" "$name2" "$app_details"; then
-					[[ ${_APPDETAILS_STAGE_EMPTY:-0} = 1 ]] || echoRgb "已將應用資訊加入待上傳的備份索引" "1"
+				if [[ -s $app_details ]] && _appdetails_finalize_stage_one "$name1" "$name2" "$app_details" && [[ $_APPDETAILS_STAGE_EMPTY != 1 ]]; then
+					 echoRgb "已將應用資訊加入待上傳的備份索引" "1"
 				else
 					echoRgb "無法將應用資訊加入待上傳的備份索引" "0"
 					_remote_stream_mark_fatal "$name1/app_details.json" 1 0 "appdetails_bundle_stage_failed"
@@ -38892,10 +39468,21 @@ remote_stream_restore() {
 		unset _RESTORE_STREAM_LIST_FILE
 		return 1
 	fi
-	local _prune_source="$list"
-    [[ ${_SELECTION_CONFIRMED:-0} != 1 ]] || _prune_source=""
-	[[ ${_TELEPHONY_LIST_SELECTED:-0} = 1 ]] && _prune_source="" # Preserve consumed communications selections in the original list.
-	_restore_stream_prune_missing_remote_apps "$_prune_source" "$_stream_list_file" "$TMPDIR/.restore_stage" || true
+	local _missing_metadata_rc=0
+	local _filtered="$_stream_list_file.covered" _missing="$_stream_list_file.missing"
+	if ! _speedscan_cmd selection-web --covered-items "$_stream_list_file" "$TMPDIR/.restore_stage" "$_filtered" "$_missing" || ! mv "$_filtered" "$_stream_list_file"; then
+		rm -f "$_filtered" "$_missing" "$_stream_list_file" "$_restore_system_list"
+		_remote_netwatch_finish
+		_RESTORE_STREAM=0
+		unset _RESTORE_STREAM_LIST_FILE
+		return 1
+	fi
+	if [[ -s $_missing ]]; then
+		echoRgb "缺少清冊，已略過：$(cat "$_missing")" 0
+		_operation_problem missing_restore_metadata
+		_missing_metadata_rc=1
+	fi
+	rm -f "$_missing"
 	local _stream_app_rows_after_prune
 	_stream_app_rows_after_prune="$(awk '
 		/^[[:space:]]*[#＃]/ || /^[[:space:]]*$/ { next }
@@ -38920,6 +39507,7 @@ remote_stream_restore() {
 		rm -f "$_stream_list_file" 2>>${SPEED_DEBUG_ERR_LOG:-/dev/null}
 		unset _RESTORE_STREAM_LIST_FILE
 		rm -f "$_restore_system_list"
+		[[ $_system_only_rc != 0 ]] || _system_only_rc=$_missing_metadata_rc
 		_speed_debug_normal_finish_pack "$_system_only_rc"
 		return "$_system_only_rc"
 	fi
@@ -38940,6 +39528,7 @@ remote_stream_restore() {
 		_speed_debug_log "REMOTE_STREAM_RESTORE_END_FATAL rc=$_restore_final_rc $(_remote_stream_fatal_summary)"
 	fi
 	_remote_netwatch_finish
+	[[ $_restore_final_rc != 0 ]] || _restore_final_rc=$_missing_metadata_rc
 	_speed_debug_log "REMOTE_STREAM_RESTORE_FINAL_PACK_OWNER rc=$_restore_final_rc action=terminal-pack"
 	# Terminal I/O boundary: no cleanup/log/notification/daemon operation after this call.
 	_speed_debug_normal_finish_pack "$_restore_final_rc"
@@ -38960,6 +39549,8 @@ _restore_stream_prepare_media() {
 	return "$_result"
 }
 _restore_stream_prepare_media_impl() {
+    # Keep the root inventory available for preflight while listing Media.
+    local _remote_classified_basename=.restore_media_classified
 	_RESTORE_STREAM_MEDIA_READY=0
 	unset _RESTORE_STREAM_MEDIA_LIST _RESTORE_STREAM_MEDIA_REMOTE_RAW
 	[[ ${_RESTORE_STREAM:-0} = 1 ]] || return 1
@@ -40260,10 +40851,14 @@ EOF_APP_INDEX
 	# WiFi and communications run once after all Apps and AppState.
 	}
     [[ $_cap_worker != 1 ]] || _live_query_stop
-	local _restore_stream_fatal_rc=0
+	local _restore_stream_fatal_rc=0 _restore_abort_reason="遠端連線變更／中斷"
 	if [[ $_RESTORE_STREAM = 1 && -n ${remote_type:-} ]] && _remote_stream_fatal_active; then
 		_restore_stream_fatal_rc="$(_remote_stream_fatal_exit_rc)"
-		echoRgb "遠端串流恢復因遠端連線變更／中斷而停止；請確認遠端連線後重新執行" "0"
+		case "$(_remote_stream_fatal_reason)" in
+		遠端下載中斷) _restore_abort_reason="遠端下載中斷" ;;
+		遠端檔案長度與清單不符) _restore_abort_reason="遠端檔案長度與清單不符" ;;
+		esac
+		echoRgb "遠端串流還原停止：$_restore_abort_reason" 0
 		_speed_debug_log "REMOTE_STREAM_RESTORE_FASTFAIL_END rc=$_restore_stream_fatal_rc $(_remote_stream_fatal_summary)"
 	fi
 	# 保底復位：正常情況已在 app 迴圈結束瞬間 flush；這裡只防舊分支或異常路徑漏掉。
@@ -40273,7 +40868,6 @@ EOF_APP_INDEX
 	# 復位: 確保批量模式不外溢；非迴圈直接呼叫 restore_appstate 時函式內會自動臨時 batch+flush
 	_RESTORE_PRESERVE_BATCH_QUEUE=0
 	_batch_appstate_mode=0
-	local _restore_abort_reason="遠端連線變更／中斷"
 	if [[ $_space_abort = 1 ]]; then
         _restore_abort_reason="本機可用空間不足或無法確認"; _restore_stream_fatal_rc=1
     elif [[ $_restore_stream_fatal_rc = 0 ]]; then
@@ -40883,14 +41477,18 @@ _selection_list_web() {
         if remote_enabled; then
             _icon_target="${_BACKUP_DIRNAME_CACHED:-$(get_backup_dirname)}"
             _icon_root="$(umask 077; mktemp -d "$TMPDIR/remote-icons.XXXXXXXX")"
-            if [[ -n $_icon_root ]]; then
-                if ( local SPEEDBACKUP_ICON_READ_TIMEOUT=1
-                    _appdetails_bundle_download_extract "$_icon_target" "$_icon_root/extracted" remote-edit-icons
-                ); then
-                    _speedscan_cmd selection-web --icon-map "$_list" "$_icon_root/extracted" 2>>${SPEED_DEBUG_ERR_LOG:-/dev/null} || true
-                fi
-                rm -rf "$_icon_root"
+            [[ -n $_icon_root ]] || return 1
+            _appdetails_bundle_download_extract "$_icon_target" "$_icon_root/extracted" remote-edit-icons
+            _rc=$?
+            if [[ $_rc = 0 ]]; then
+                _speedscan_cmd selection-web --icon-map "$_list" "$_icon_root/extracted" || _rc=1
+            elif [[ $_rc = 2 ]]; then
+                if remote_list_files "$_icon_target" > "$_icon_root/files"; then
+                    _speedscan_cmd selection-web --loose-coverage "$_list" "$_icon_root/files"; _rc=$?
+                else _rc=1; fi
             fi
+            rm -rf "$_icon_root"
+            [[ $_rc = 0 ]] || return 1
         fi
     fi
     _speedscan_cmd selection-web "$_list" --open "${USER_ID:-${user:-0}}" "$_kind" 2>>${SPEED_DEBUG_ERR_LOG:-/dev/null}
@@ -41201,6 +41799,7 @@ _selection_prepare() {
         return 130
     fi
     local SPEEDBACKUP_SELECTION_ORIGIN="$MODDIR"
+    [[ -z ${_schedule_list:-} ]] || SPEEDBACKUP_SELECTION_ORIGIN="$SPEEDBACKUP_FILES/.speedbackup/schedule"
     if [[ $_mode = remote ]]; then SPEEDBACKUP_SELECTION_ORIGIN="${remote_type:-}|${remote_url:-}|${remote_user:-}"; fi
     local SPEEDBACKUP_PICKER_EXTRAS=---- _key _value
     case $_mode in
@@ -41351,6 +41950,7 @@ _applist_offer_web_edit() {
 _resolve_app_list_path() {
     local _out_var="${1:-}" _raw="" _json="" _txt=""
     case $_out_var in ''|*[!A-Za-z0-9_]*) return 2 ;; esac
+    if [[ -n ${_schedule_list:-} ]]; then eval "$_out_var=\"\$_schedule_list\""; return 0; fi
     case ${list_location:-} in
         '') _raw="$MODDIR/appList.json" ;;
         /*) _raw="$list_location" ;;
@@ -41793,11 +42393,62 @@ EOF
     _sb_local_parent_choice=${_SPEEDBACKUP_WEB_LAST_CHOICE:-}
     unset _SPEEDBACKUP_WEB_LAST_CHOICE
 }
+_schedule_configure() (
+    trap - EXIT
+    umask 077
+    local edit="$SPEEDBACKUP_FILES/.speedbackup/schedule/edit"
+    local time="03:00" charge=1 minimum=30 extras=0000 owner="${USER_ID:-0}" defer_active=0
+    local scratch
+    scratch="$(mktemp -d "$edit/picker.XXXXXXXX")" || return 1
+    trap 'rm -rf "$scratch"' EXIT
+    _speedscan_cmd schedule export-pick "$scratch" || return 1
+    if [[ -f $scratch/rule ]]; then read -r time charge minimum extras owner defer_active _ < "$scratch/rule" || return 1; fi
+    local backup_calllogs=${extras:0:1} backup_messages=${extras:1:1} backup_media=${extras:2:1} backup_wifi_enable=${extras:3:1}
+    local _schedule_list="$scratch/appList.json"
+    _selection_prepare 'backup; exit' || return $?
+    [[ -s $_schedule_list ]] || return 1
+    printf '%s %s %s %s %s %s\n' "$time" "$charge" "$minimum" "$_PICKER_CONFIRMED_EXTRAS" "$USER_ID" "${defer_active:-0}" > "$scratch/rule" || return 1
+    _speedscan_cmd schedule commit-pick "$scratch"
+)
+
+_schedule_prepare_run() {
+    local root="$SPEEDBACKUP_FILES/.speedbackup/schedule" current time charge minimum extras owner _defer_active state level charging iface
+    [[ -f $root/current ]] && read -r current < "$root/current" && [[ $current = "$SPEEDBACKUP_SCHEDULE_ID" ]] || return 130
+    read -r time charge minimum extras owner _defer_active _ < "$root/$current/rule" || return 65
+    [[ $owner = "$USER_ID" ]] || return 65
+    case $extras in [01][01][01][01]) ;; *) return 65 ;; esac
+    state="$(_root_daemon_call_args_hot hiddenapi backupBatteryState)" || return 75
+    IFS=$'\t' read -r level charging <<EOF
+$state
+EOF
+    case $level in ''|*[!0-9]*) return 75 ;; esac
+    [[ $level -gt $minimum && ( $charge = 0 || $charging = true ) ]] || return 75
+    if [[ ${backup_location:-} = remote ]] || remote_enabled; then
+        remote_enabled || return 75
+        local endpoint route
+        endpoint="$(_speedscan_cmd remote-control endpoint "$remote_type" "$remote_url")" || return 75
+        route="$(_remote_route_key "${endpoint%%$'\t'*}")"
+        iface="$(printf '%s\n' "$route" | cut -d '|' -f 1)"
+        _remote_lan_iface_ok "$iface" && _remote_connection_probe || return 75
+    fi
+    _schedule_list="$root/$current/appList.json"
+    [[ -s $_schedule_list ]] || return 65
+    _PICKER_CONFIRMED_EXTRAS=$extras
+    backup_calllogs=${extras:0:1}; backup_messages=${extras:1:1}; backup_media=${extras:2:1}; backup_wifi_enable=${extras:3:1}
+    _SELECTION_CONFIRMED=1; _SELECTION_CONFIRMED_KIND=backup
+    setDisplayPowerMode=1
+    if dumpsys power | grep -Eq 'mWakefulness=(Asleep|Dozing)'; then
+        : > "$root/$current/restore-sleep" || return 1
+    fi
+    input keyevent KEYCODE_WAKEUP || return 1
+}
+
 # 主選單入口
 # ======================================================
 	# r52: 預熱已在 daemon 函式定義完成後提前觸發；這裡保留冪等呼叫，避免早期預熱被停用/失敗後回到主選單時沒有補觸發。
 	_root_daemon_prewarm_bg
 	_migrate_legacy_lists_to_json
+    if [[ -z ${SPEEDBACKUP_SCHEDULE_ID:-} && -f $SPEEDBACKUP_FILES/.speedbackup/schedule/current ]]; then _speedscan_cmd schedule ensure || echoRgb "排程監聽未能啟動" 0; fi
 	# 主選單循環: 跑完一個動作回到選單繼續
 	# 每次工作收尾並釋放鎖後回到目前選單。
 	while true; do
@@ -41835,6 +42486,7 @@ EOF
 JSON結構檢查
 轉換文件夾名稱
 速度測試
+排程備份
 SPEEDBACKUP_STEPS_BACKUP
 )"
 		commands_data="$(cat <<'SPEEDBACKUP_COMMANDS_BACKUP'
@@ -41857,6 +42509,7 @@ check_file
 Check_json
 convert
 speedtest_open
+_schedule_configure
 SPEEDBACKUP_COMMANDS_BACKUP
 )"
 		;;
@@ -41919,7 +42572,13 @@ SPEEDBACKUP_COMMANDS_RESTORE
         if [[ ${SPEEDBACKUP_ENTRY_MODE:-} = 2 ]]; then
             _main_zero_label=上一頁; _main_zero_role=back
         fi
-		_SB_IDLE_MAIN_MENU=1 _speedbackup_web_select "$([[ $_menu_mode = backup ]] && echo 備份主選單 || echo 恢復主選單)" "$steps_data" "$_main_zero_label" 1 "" "" "$_main_zero_role"
+		if [[ -n ${SPEEDBACKUP_SCHEDULE_ID:-} ]]; then
+            [[ ${_scheduled_attempted:-0} = 0 ]] || exit 1
+            _scheduled_attempted=1
+            _SPEEDBACKUP_WEB_CHOICE=1; _SPEEDBACKUP_WEB_SOURCE=""; true
+        else
+        _SB_IDLE_MAIN_MENU=1 _speedbackup_web_select "$([[ $_menu_mode = backup ]] && echo 備份主選單 || echo 恢復主選單)" "$steps_data" "$_main_zero_label" 1 "" "" "$_main_zero_role"
+        fi
         _main_menu_rc=$?
         _main_local_source=$_SPEEDBACKUP_WEB_SOURCE
         _main_manage_protocol=$_SB_WEB_MANAGE_PROTOCOL; _main_manage_key=$_SB_WEB_MANAGE_KEY; _main_manage_leaf=$_SB_WEB_MANAGE_LEAF
@@ -41974,7 +42633,11 @@ SPEEDBACKUP_COMMANDS_RESTORE
 			rm -f "${_UI_FAILURE_FILE}.entry"
 			if [[ $_selected_command = Debug_logs ]]; then ( trap - EXIT; Debug_logs ); continue; fi
 			_speedbackup_runtime_settings_refresh || { _ui_failure_page 1 '設定套用失敗' '無法確認完整設定，本次操作未開始；請修正設定後重試。'; continue; }
-			if [[ $_selected_command = _select_local_backup ]]; then _select_local_backup; continue; fi
+			if [[ $_selected_command = _schedule_configure ]]; then
+                _schedule_configure; _rc=$?; case $_rc in 0|130) ;; *) _ui_operation_failed "$_rc" ;; esac
+                continue
+            fi
+            if [[ $_selected_command = _select_local_backup ]]; then _select_local_backup; continue; fi
 			_remote_apply_connection || { _ui_failure_page 1 '設定套用失敗' '遠端登入資料無法準備，本次操作未開始。'; continue; }
             # Settings, the management selector and local file checks can open while
             # root DEX warms in the background. Individual DEX calls still ensure readiness.
@@ -42106,7 +42769,7 @@ SPEEDBACKUP_COMMANDS_RESTORE
                         [[ $_selected_command != Stats_Dispatch ]] || _selected_command=Backup_Stats
                     fi
                     _local_editor_cancelled=0
-                    if _selection_prepare "$_selected_command"; then
+                    if { if [[ -n ${SPEEDBACKUP_SCHEDULE_ID:-} ]]; then _schedule_prepare_run; else _selection_prepare "$_selected_command"; fi; }; then
                         _speedbackup_ui_echo " 執行：$_selected_step"
                         eval "$_selected_command"
                         _operation_rc=$?
@@ -42129,6 +42792,7 @@ SPEEDBACKUP_COMMANDS_RESTORE
                                 exit 21
                             fi
                         fi
+                        [[ -z ${SPEEDBACKUP_SCHEDULE_ID:-} ]] || exit "$_prepare_rc"
                         case $_prepare_rc in 130) ;; *) _ui_failure_page "$_prepare_rc" '清單準備未完成' ;; esac
                         exit "$_prepare_rc"
                     fi
@@ -42174,6 +42838,7 @@ SPEEDBACKUP_COMMANDS_RESTORE
 					echoRgb "本輪安全收尾尚未完成，未自動重開原生介面；請查看執行日誌" 0
 					exit 1
 				fi
+                if [[ -n ${SPEEDBACKUP_SCHEDULE_ID:-} ]]; then exit "$_web_operation_rc"; fi
                 _speedbackup_language_reload || exit 1
 				if [[ $_web_operation_rc = 10 ]]; then
 					[[ -f $SPEEDBACKUP_ENTRY_DIR/start.sh && ! -L $SPEEDBACKUP_ENTRY_DIR/start.sh ]] || exit 1

@@ -659,7 +659,8 @@ fn execute(op: &str, v: &V, a: &Vars, file: &str) -> Result<Vec<V>, String> {
             let sources=soc_sources(v,var(a,"device"),device_property,&cpu);
             let candidates:Vec<_>=sources.iter().map(|(_,value)|value.clone()).collect();
             let (name,spec)=soc_device_resolve(v,&candidates,&device_property("ro.product.brand"),&ram_product());
-            Ok(vec![string(format!("DEVICE\t{}",name.replace(['\t','\r','\n']," "))),string(format!("RAM\t{}",ram_info(&spec))),string(format!("SOC_SOURCES\t{}",soc_source_diagnostic(v,&sources)))])
+            let rom = super::diagnostic_session::detect_rom().replace(['\t','\r','\n']," ");
+            Ok(vec![string(format!("DEVICE\t{}",name.replace(['\t','\r','\n']," "))),string(format!("RAM\t{}",ram_info(&spec))),string(format!("ROM\t{rom}")),string(format!("SOC_SOURCES\t{}",soc_source_diagnostic(v,&sources)))])
         }
         "webdav-contract" => {
             let mut xs = vec![raw(&g(v, "serverProfile"))];

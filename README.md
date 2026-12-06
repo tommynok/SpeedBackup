@@ -3,16 +3,16 @@
 Android 應用與資料備份工具，提供原生 App 介面、本地備份及 SMB／WebDAV 遠端備份。
 
 <p align="center">
- <a href="https://deepwiki.com/YAWAsau/backup_script"><img src="https://deepwiki.com/badge.svg" alt="Ask DeepWiki" /></a>
- <a href="https://github.com/YAWAsau/backup_script/stargazers"><img src="https://img.shields.io/github/stars/YAWAsau/backup_script?label=stars&style=flat-square" /></a>
- <a href="https://github.com/YAWAsau/backup_script/releases"><img src="https://img.shields.io/github/downloads/YAWAsau/backup_script/total?style=flat-square" /></a>
- <a href="https://github.com/YAWAsau/backup_script/releases/latest"><img src="https://img.shields.io/github/v/release/YAWAsau/backup_script?label=release&style=flat-square" /></a>
- <a href="https://choosealicense.com/licenses/gpl-3.0"><img src="https://img.shields.io/github/license/YAWAsau/backup_script?label=License&style=flat-square" /></a>
+ <a href="https://deepwiki.com/YAWAsau/SpeedBackup"><img src="https://deepwiki.com/badge.svg" alt="Ask DeepWiki" /></a>
+ <a href="https://github.com/YAWAsau/SpeedBackup/stargazers"><img src="https://img.shields.io/github/stars/YAWAsau/SpeedBackup?label=stars&style=flat-square" /></a>
+ <a href="https://github.com/YAWAsau/SpeedBackup/releases"><img src="https://img.shields.io/github/downloads/YAWAsau/SpeedBackup/total?style=flat-square" /></a>
+ <a href="https://github.com/YAWAsau/SpeedBackup/releases/latest"><img src="https://img.shields.io/github/v/release/YAWAsau/SpeedBackup?label=release&style=flat-square" /></a>
+ <a href="https://choosealicense.com/licenses/gpl-3.0"><img src="https://img.shields.io/github/license/YAWAsau/SpeedBackup?label=License&style=flat-square" /></a>
  <a href="https://t.me/yawasau_script"><img src="https://img.shields.io/badge/Follow-Telegram-blue.svg?logo=telegram&style=flat-square" /></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/YAWAsau/backup_script/releases/latest">下載最新版</a> ·
+  <a href="https://github.com/YAWAsau/SpeedBackup/releases/latest">下載最新版</a> ·
   <a href="docs/USER_GUIDE.md">使用指南</a> ·
   <a href="docs/FAQ.md">常見問題</a> ·
   <a href="RELEASE_NOTES.md">本次更新</a> · <a href="CHANGELOG.md">完整更新日誌</a>
@@ -28,13 +28,13 @@ Android 應用與資料備份工具，提供原生 App 介面、本地備份及 
 - **雙介面風格與原生繁簡**：支援 Material 3／Miuix 雙風格、深淺色、自訂桌布與液態玻璃；內建純 Rust OpenCC（`s2twp`／`tw2sp`）即時切換繁體／簡體地區用詞。
 - **懸浮窗與跨版本接回**：提供系統懸浮窗即時進度與 Rust 權威 ETA；退至背景或跨版本重開皆可安全接回進行中的工作，並自動封存異常診斷包。
 
-目前版本：**v1419**。本次新增與修復見 [發行說明](RELEASE_NOTES.md) 或 [GitHub Releases](https://github.com/YAWAsau/backup_script/releases/latest)。
+目前版本：**v1466**。本次新增與修復見 [發行說明](RELEASE_NOTES.md) 或 [GitHub Releases](https://github.com/YAWAsau/SpeedBackup/releases/latest)。
 
 ## 開始使用
 
 **需求：Android 9 以上、arm64 裝置及 Root 權限（Magisk／KernelSU／KernelSU Next／APatch）。**
 
-1. 從 [Releases](https://github.com/YAWAsau/backup_script/releases/latest) 下載並安裝 `SpeedBackup-v*.apk`。
+1. 從 [Releases](https://github.com/YAWAsau/SpeedBackup/releases/latest) 下載並安裝 `SpeedBackup-v*.apk`。
 2. 開啟 SpeedBackup，依引導授予 Root 權限後即自動進入主介面。
 3. 在「設定 → 備份設定」選擇備份位置與項目，儲存後到「功能」頁開始備份或恢復。
 
@@ -62,7 +62,7 @@ busybox、zstd、SMB、tar 的原始碼及建置目錄不包含在此包，`tool
 
 請附上版本、重現步驟、截圖及 App 匯出的 `speed_debug` 除錯包。
 
-- [GitHub Issues](https://github.com/YAWAsau/backup_script/issues)
+- [GitHub Issues](https://github.com/YAWAsau/SpeedBackup/issues)
 - [Telegram 頻道](https://t.me/yawasau_script)
 - QQ 群：`976613477`
 - 酷安：[@落葉淒涼TEL](http://www.coolapk.com/u/2277637)

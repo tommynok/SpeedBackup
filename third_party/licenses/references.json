@@ -256,7 +256,7 @@
     "author": "目前來源包未記錄原作者",
     "version": "來源版本未記錄",
     "license": "原始授權資訊待補",
-    "url": "https://github.com/YAWAsau/backup_script",
+    "url": "https://github.com/YAWAsau/SpeedBackup",
     "description": "連結為 SpeedBackup 發佈來源；目前來源包沒有足以確認其上游來源的資料。",
     "components": [
       "Shell／原生工具"

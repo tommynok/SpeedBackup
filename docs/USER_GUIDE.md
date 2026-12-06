@@ -8,7 +8,7 @@ SpeedBackup 現已整合為獨立安裝 APK，內嵌完整的後端腳本、Dex 
 
 ### 安裝與啟動
 
-1. 從 [Releases](https://github.com/YAWAsau/backup_script/releases/latest) 下載並安裝 `SpeedBackup-v*.apk`。
+1. 從 [Releases](https://github.com/YAWAsau/SpeedBackup/releases/latest) 下載並安裝 `SpeedBackup-v*.apk`。
 2. 首次開啟時，依授權引導頁授予 Root 權限（支援 Magisk／KernelSU／KernelSU Next／APatch），授權後即自動進入主介面。
 3. 既有的本地／遠端備份目錄與設定檔完全相容，從舊版腳本遷移不須重新備份。
 
@@ -192,7 +192,7 @@ tar → zstd（選用壓縮時）→ WebDAV / SMB
 ## App 更新方式
 
 1. **內建自動更新（推薦）**：開啟 SpeedBackup 時自動檢查 GitHub Releases 是否有新版 APK；若有更新，首頁標題旁會顯示新版徽章（`● vXXXX`），點開即可檢視更新日誌、背景下載並一鍵安裝。
-2. **手動覆蓋安裝**：直接從 [GitHub Releases](https://github.com/YAWAsau/backup_script/releases/latest) 下載最新 `SpeedBackup-v*.apk` 覆蓋安裝即可。
+2. **手動覆蓋安裝**：直接從 [GitHub Releases](https://github.com/YAWAsau/SpeedBackup/releases/latest) 下載最新 `SpeedBackup-v*.apk` 覆蓋安裝即可。
 
 更新安全機制：
 

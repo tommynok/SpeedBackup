@@ -368,7 +368,7 @@ final class CgroupFreezeUtil {
                     checked, frozen, skipped, "partial_package_freeze", startMs));
             return out.toString();
         }
-        if ("backup_app_scope".equals(session.owner) && !beginBackupReadScope(session, out)) {
+        if (needsUidGuard(session) && !beginBackupReadScope(session, out)) {
             // A lost reply can follow a successful native mutation. End this exact
             // token before restoring its leaves or forgetting the recovery rows.
             String rollback = stopLocked(session.token, session.userId, session.packageName);
@@ -408,11 +408,11 @@ final class CgroupFreezeUtil {
                 () -> stopLocked(token, expectedUserId, expectedPackageName));
     }
 
-    static synchronized boolean isRestoreAppScope(int token, int user, String pkg) {
+    static synchronized FreezeSession releaseScope(int token, int user, String pkg) {
         FreezeSession session = SESSIONS.get(token);
         if (session == null) session = readPersistentSession(token);
         return session != null && session.userId == user && pkg.equals(session.packageName)
-                && "restore_app_scope".equals(session.owner);
+                && isPrimaryAppScopeOwner(session.owner) ? session : null;
     }
 
     private static String stopLocked(int token, int expectedUserId, String expectedPackageName) {
@@ -454,7 +454,7 @@ final class CgroupFreezeUtil {
                     .append(System.currentTimeMillis() - startMs).append('\n');
             return new OperationResult("cgroup-stop", false).token(token).restoration(false, false).appendTo(out.toString());
         }
-        if ("backup_app_scope".equals(session.owner) && !session.entries.isEmpty()
+        if (needsUidGuard(session) && !session.entries.isEmpty()
                 && !backupScopeCommand(session, "SCOPE_END", -1, "", out)) {
             session.activePrimary = false;
             SESSIONS.put(token, session);
@@ -619,8 +619,8 @@ final class CgroupFreezeUtil {
                     added++;
                 }
             }
-            if (!delta.entries.isEmpty()) {
-                boolean durable = writePersistentSession(delta, out);
+            if (probe.releaseChanged || !delta.entries.isEmpty()) {
+                boolean durable = probe.releaseChanged ? replacePersistentSession(session, out) : writePersistentSession(delta, out);
                 SESSIONS.put(session.token, session);
                 if (!durable) {
                     failed++;
@@ -672,7 +672,8 @@ final class CgroupFreezeUtil {
     private static void preserveScopeBaseline(FreezeEntry entry, List<FreezeEntry> earlier) {
         if (isV1FreezerPath(entry.path)) return;
         for (FreezeEntry old : earlier) {
-            if (old.uid == entry.uid && java.util.Objects.equals(old.path, entry.path)) {
+            if (old.uid == entry.uid && old.pid == entry.pid && old.procStartTime == entry.procStartTime
+                    && java.util.Objects.equals(old.path, entry.path)) {
                 entry.originalFreeze = old.originalFreeze;
                 entry.originalFrozen = old.originalFrozen;
                 return;
@@ -732,8 +733,13 @@ final class CgroupFreezeUtil {
                         || !isLivePackageProcess(pid, uid, process, session.packageName)
                         || nativeStartTime(trimmed) <= 0) continue;
                 if (containsToken(trimmed, "inheritedManaged=true")) {
-                    if (run.viaDaemon && verifiedInheritedRefresh(session, trimmed, pid, uid, process, path))
+                    if (run.viaDaemon && verifiedInheritedRefresh(session, trimmed, pid, uid, process, path)) {
                         session.inheritedRefreshPids.add(pid);
+                        for (FreezeEntry old : ownedEntries) {
+                            if (old.pid == pid && old.uid == uid && old.procStartTime == nativeStartTime(trimmed)
+                                    && path.equals(old.path) && "1".equals(old.originalFreeze)) old.sawThaw = true;
+                        }
+                    }
                     // Parent-only observations count towards coverage, never
                     // towards the per-PID restoration or ownership journal.
                     continue;
@@ -765,6 +771,19 @@ final class CgroupFreezeUtil {
                 e.startedAt = session.startedAt;
                 e.procStartTime = nativeStartTime(trimmed);
                 e.owner = session.owner;
+                // Native actually refroze a cleared leaf. This is now our own
+                // mutation, unlike an inherited-only observation above.
+                if ("0".equals(beforeFreeze) && "0".equals(beforeFrozen) && !isV1FreezerPath(path)) {
+                    for (FreezeEntry old : ownedEntries) {
+                        if (old.pid == pid && old.uid == uid && old.procStartTime == e.procStartTime
+                                && path.equals(old.path) && "1".equals(old.originalFreeze)) {
+                            old.sawThaw = true;
+                            old.originalFreeze = "0";
+                            session.releaseChanged = true;
+                            out.append("CGROUP_REFRESH_THAW_OBSERVED pid=").append(pid).append(" release=0\n");
+                        }
+                    }
+                }
                 preserveScopeBaseline(e, entries);
                 entries.add(e);
             }
@@ -788,7 +807,7 @@ final class CgroupFreezeUtil {
 
     private static boolean verifiedInheritedRefresh(FreezeSession session, String row, int pid, int uid,
                                                      String process, String path) {
-        if (!"backup_app_scope".equals(session.owner) || !containsToken(row, "mutation=false")
+        if (!isPrimaryAppScopeOwner(session.owner) || !containsToken(row, "mutation=false")
                 || !containsToken(row, "beforeFreeze=0") || !containsToken(row, "beforeFrozen=1")
                 || parseInt(valueOfKey(row, "scopeToken"), -1) != session.token) return false;
         String parent = valueOfKey(row, "parent");
@@ -1232,6 +1251,8 @@ final class CgroupFreezeUtil {
         merged.owner = recipient.owner;
         merged.startedAt = recipient.startedAt;
         merged.activePrimary = recipient.activePrimary;
+        merged.nativeUidParent = recipient.nativeUidParent;
+        merged.uidGuardRequested = recipient.uidGuardRequested;
         List<FreezeEntry> candidates = new ArrayList<>(recipient.entries);
         candidates.addAll(donor.entries);
         for (FreezeEntry entry : candidates) {
@@ -1244,13 +1265,18 @@ final class CgroupFreezeUtil {
             }
             if (duplicate >= 0) {
                 FreezeEntry previous = merged.entries.get(duplicate);
-                if (previous.startedAt < entry.startedAt
+                if (!isV1FreezerPath(entry.path)) {
+                    previous.sawThaw |= entry.sawThaw;
+                    // A zero request observed before a guard mutation supersedes any stale one.
+                    if ("0".equals(previous.originalFreeze) || !"0".equals(entry.originalFreeze)) continue;
+                } else if (previous.startedAt < entry.startedAt
                         || (previous.startedAt == entry.startedAt && "0".equals(previous.originalFreeze))) continue;
             }
             FreezeEntry copy = decodeEntry(encodeEntry(entry));
             if (copy == null) return false;
             copy.token = merged.token;
             copy.owner = merged.owner;
+            copy.sawThaw = entry.sawThaw || (duplicate >= 0 && merged.entries.get(duplicate).sawThaw);
             if (duplicate < 0) merged.entries.add(copy); else merged.entries.set(duplicate, copy);
         }
         if (!replacePersistentSession(merged, out)) return false;
@@ -1749,6 +1775,72 @@ final class CgroupFreezeUtil {
         return runNativeDaemonCommand("WCHAN_PID_LIST " + userId + " " + pids + " " + expect, 1500).output;
     }
 
+    // A mixed package can have Android-frozen siblings even after a successful
+    // release. Exempt only exact live identities verified at stop, never unknowns.
+    static boolean onlyPreservedFreezes(FreezeSession scope, String wchan) {
+        if (scope == null) return false;
+        int matched = 0, expected = -1;
+        for (String row : wchan.split("\n")) {
+            if (row.startsWith("CGFREEZER_WCHAN_DONE ")) {
+                if (!containsToken(row, "reason=expect_mismatch")) return false;
+                expected = parseInt(valueOfKey(row, "mismatch"), -1);
+            }
+            if (!row.startsWith("CGFREEZER_WCHAN_ENTRY ") || !containsToken(row, "match=false")) continue;
+            if (!containsToken(row, "freezeKind=v2")) return false;
+            int pid = parseInt(valueOfKey(row, "pid"), -1);
+            int uid = parseInt(valueOfKey(row, "uid"), -1);
+            boolean preserved = false;
+            for (FreezeEntry e : scope.entries) {
+                if (e.keptFrozen && e.pid == pid && e.uid == uid && e.procStartTime > 0
+                        && procStartTime(pid) == e.procStartTime) { preserved = true; break; }
+            }
+            if (!preserved) return false;
+            matched++;
+        }
+        return matched > 0 && matched == expected;
+    }
+
+    // Backup correction must never thaw the entire package: its siblings
+    // may still be held by Android. Reuse the native identity-checked batch.
+    static synchronized String correctiveThawPackage(FreezeSession scope, String wchan, int timeoutMs, boolean verifyOnly) {
+        if (scope == null || !"backup_app_scope".equals(scope.owner)
+                || !activePrimaryAppScopeSessions(scope.userId, scope.packageName, -1).isEmpty()) return "";
+        StringBuilder out = new StringBuilder();
+        for (FreezeEntry e : scope.entries) {
+            if (!e.sawThaw || !"0".equals(e.originalFreeze) || isV1FreezerPath(e.path) || e.pid <= 0
+                    || e.procStartTime <= 0 || e.uid < 10000 || e.path == null
+                    || !e.path.endsWith("/pid_" + e.pid + "/cgroup.freeze")) continue;
+            boolean mismatch = false;
+            for (String row : wchan.split("\n")) {
+                if (row.startsWith("CGFREEZER_WCHAN_ENTRY ") && containsToken(row, "match=false")
+                        && containsToken(row, "freezeKind=v2") && containsToken(row, "pid=" + e.pid)
+                        && containsToken(row, "uid=" + e.uid)) { mismatch = true; break; }
+            }
+            if (!mismatch || procStartTime(e.pid) != e.procStartTime || readStatusUid(e.pid) != e.uid) continue;
+            String group = "/uid_" + e.uid + "/pid_" + e.pid;
+            String path = e.path.substring(0, e.path.length() - "/cgroup.freeze".length());
+            if (!(path.equals(CGROUP_ROOT + group) || path.equals(CGROUP_ROOT + "/apps" + group)
+                    || path.equals(CGROUP_ROOT + "/app" + group))) continue;
+            try {
+                if (!java.util.Arrays.asList(readFileTrim(new File("/proc/" + e.pid + "/cgroup"), 16384).split("\n"))
+                        .contains("0::" + path.substring(CGROUP_ROOT.length()))) continue;
+                if (!"1".equals(readFileTrim(new File(e.path), 64))) continue;
+                if (verifyOnly) return "CGROUP_BACKUP_CORRECTIVE_STILL_FROZEN pid=" + e.pid + "\n";
+                FreezeSession retry = new FreezeSession();
+                retry.userId = scope.userId;
+                retry.packageName = scope.packageName;
+                retry.owner = scope.owner;
+                retry.entries.add(e);
+                StopStats restored = tryRestoreBatch(retry, timeoutMs, out, "CGROUP_BACKUP_CORRECTIVE", true);
+                if (restored == null || restored.failed != 0)
+                    out.append("CGROUP_BACKUP_CORRECTIVE_FAILED pid=").append(e.pid).append('\n');
+            } catch (Exception failure) {
+                out.append("CGROUP_BACKUP_CORRECTIVE_FAILED pid=").append(e.pid).append('\n');
+            }
+        }
+        return out.toString();
+    }
+
     static String correctiveThawPackage(int userId, String pkg) throws Exception {
         return correctiveThawPackage(userId,pkg,700);
     }
@@ -1865,7 +1957,11 @@ final class CgroupFreezeUtil {
     }
 
     private static StopStats tryRestoreBatch(FreezeSession session, int timeoutMs, StringBuilder out, String tag) {
-        if (session.entries.size() < 2 || "timeline".equals(session.owner)) return null;
+        return tryRestoreBatch(session, timeoutMs, out, tag, false);
+    }
+
+    private static StopStats tryRestoreBatch(FreezeSession session, int timeoutMs, StringBuilder out, String tag, boolean singleRetry) {
+        if (session.entries.size() < (singleRetry ? 1 : 2) || "timeline".equals(session.owner)) return null;
         StringBuilder plan = new StringBuilder();
         for (FreezeEntry e : session.entries) {
             if (e.pid <= 0 || e.uid < 10000 || e.procStartTime <= 0 || !"0".equals(e.originalFreeze)
@@ -1941,6 +2037,27 @@ final class CgroupFreezeUtil {
                         stats.failed++;
                         out.append(tagPrefix).append("_RESTORE_PATH_UNAVAILABLE ok=false stateRetained=true\n");
                     }
+                    continue;
+                }
+                // A pre-frozen v2 leaf was never ours to freeze again. Android
+                // can clear its request while our UID guard still holds the task.
+                // Leaving it untouched also closes the read-then-write race.
+                if (!v1Entry && e.pid > 0 && "1".equals(target)
+                        && (isPrimaryAppScopeOwner(session.owner) || isProcessObserverOwner(session.owner))) {
+                    String live = readFileTrim(f, 64);
+                    if (!"0".equals(live) && !"1".equals(live)) {
+                        stats.failed++;
+                        out.append(tagPrefix).append("_LIVE_REQUEST_UNKNOWN pid=").append(e.pid).append('\n');
+                        continue;
+                    }
+                    // 0 is direct evidence of a late clear (even after the last
+                    // refresh). 1 already matches the original request. Never
+                    // race Android by writing a stale 1 in either case.
+                    e.keptFrozen = "1".equals(live);
+                    if (!e.keptFrozen) e.sawThaw = true;
+                    stats.restored++;
+                    out.append(tagPrefix).append("0".equals(live) ? "_KEEP_SYSTEM_THAW pid=" : "_BASELINE_CONFIRMED pid=")
+                            .append(e.pid).append(" original=1 current=").append(live).append(" mutation=false\n");
                     continue;
                 }
                 Boolean nativeOk = tryNativeRestorePath(e, target, timeoutMs, out, tagPrefix);
@@ -2054,6 +2171,18 @@ final class CgroupFreezeUtil {
         return false;
     }
 
+    private static boolean needsUidGuard(FreezeSession session) {
+        if ("backup_app_scope".equals(session.owner)) return true;
+        if (!"restore_app_scope".equals(session.owner)) return false;
+        // The daemon already watches leaves it froze. Pre-frozen leaves
+        // belong to Android and need the independent parent guard instead.
+        if (session.uidGuardRequested) return true;
+        for (FreezeEntry e : session.entries) {
+            if ("1".equals(e.originalFrozen) && !isV1FreezerPath(e.path)) return true;
+        }
+        return false;
+    }
+
     private static boolean beginBackupReadScope(FreezeSession session, StringBuilder out) {
         int uid = -1;
         boolean exclusive = false;
@@ -2103,6 +2232,7 @@ final class CgroupFreezeUtil {
             uid = -1;
             out.append("CGROUP_FREEZE_UID_LOOKUP unavailable=").append(unavailable.getClass().getSimpleName()).append('\n');
         }
+        session.uidGuardRequested = true;
         return backupScopeCommand(session, "SCOPE_BEGIN", uid, opaque ? "opaque" : exclusive ? "exclusive" : "leaf", out);
     }
 
@@ -2638,10 +2768,12 @@ final class CgroupFreezeUtil {
         String cmdline;
     }
 
-    private static final class FreezeSession {
+    static final class FreezeSession {
         // Process-local liveness only: never serialized or inferred from recovery.
         boolean activePrimary;
         boolean nativeUidParent;
+        boolean uidGuardRequested;
+        boolean releaseChanged;
         boolean refreshComplete;
         boolean refreshSkipped;
         int refreshScanned;
@@ -2662,6 +2794,8 @@ final class CgroupFreezeUtil {
         int uid;
         String processName;
         String path;
+        boolean keptFrozen;
+        boolean sawThaw; // Per-release evidence only, never authorizes a new PID.
         String originalFreeze;
         String originalFrozen;
         long startedAt;

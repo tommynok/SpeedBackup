@@ -3,13 +3,13 @@ package io.github.yawasau.speedbackup.webview
 import org.json.JSONObject
 
 /** Read the existing event stream; opening this page never starts a daemon. */
-internal fun nativeDaemonStatusNodes(controls:NativeControls,health:JSONObject,monitorAvailable:Boolean,refresh:()->Unit):List<JSONObject>{
+internal fun nativeDaemonStatusNodes(controls:NativeControls,health:JSONObject,monitorAvailable:Boolean,schedule:JSONObject?=null,refresh:()->Unit):List<JSONObject>{
     val nodes=mutableListOf<JSONObject>()
     nodes+=controls.node("daemon:note","text","列出本次作業的 daemon 與常駐服務；按需服務未啟動屬正常。核心服務驗證握手，其餘依程序存活判斷。延遲為健康監測器到 daemon 的最近一次成功握手往返時間（Unix socket），不含連線建立；不是 App 到 Rust 的 HTTP 直連延遲，亦非頁面更新耗時。").put("muted",true)
     if(monitorAvailable)nodes+=controls.button("daemon:refresh","重新檢查"){refresh()}
     else nodes+=controls.node("daemon:unavailable","text","此入口未提供狀態監測；請從完整主選單查看。").put("muted",true)
     val groups=listOf(
-        Triple("rust","Rust daemon",listOf("cgfreezer","File broker","TTY relay","netwatch","Console service")),
+        Triple("rust","Rust daemon",listOf("cgfreezer","File broker","TTY relay","netwatch","Console service","Schedule listener")),
         Triple("dex","Dex daemon",listOf("RootDaemon","WebDAV daemon","Root watchdog","WebDAV watchdog","Wi-Fi watcher")),
         Triple("services","其他常駐服務",listOf("Health monitor","Network event reader","SMB publisher")))
     val data=health.optJSONObject("daemons")?:JSONObject()
@@ -24,6 +24,25 @@ internal fun nativeDaemonStatusNodes(controls:NativeControls,health:JSONObject,m
         }
         val unknown=group.optString("reason")=="monitor_stopped"
         val children=(expected+rows.keys).distinct().map { name ->
+            if(name=="Schedule listener" && schedule!=null && schedule.length()>0){
+                val running=schedule.optBoolean("daemonRunning")
+                val enabled=schedule.optBoolean("enabled")
+                val time=schedule.optString("time","03:00").ifBlank{"03:00"}
+                val label=if(running)"執行中" else "未啟動"
+                val pillState=when{
+                    running->"running"
+                    enabled->"offline"
+                    else->"idle"
+                }
+                val detail=when{
+                    running && enabled->"排程備份常駐監聽 · 每天 $time"
+                    running->"排程監聽程序正在退出"
+                    enabled->"已啟用排程（每天 $time），但監聽程序未運行"
+                    else->"按需服務 · 尚未啟用排程備份"
+                }
+                return@map controls.group("daemon:$key:$name","setting",listOf(controls.node("daemon:value:$key:$name","text",label).put("statusPill",pillState)),name)
+                    .put("detail",detail).put("translateDetail",true).put("iconKey","schedule")
+            }
             val row=rows[name]
             val state=if(unknown)"unknown" else row?.optString("status","unknown")?:"unknown"
             val reason=if(unknown)"monitor_stopped" else row?.optString("reason").orEmpty()

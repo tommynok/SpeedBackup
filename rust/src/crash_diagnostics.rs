@@ -125,13 +125,16 @@ fn collect_socket_diagnostics(dir:&Path,status:&mut String)->io::Result<()> {
     Ok(())
 }
 fn bounded_capture(command:&mut Command)->io::Result<(String,String)> {
+    capture_with_budget(command,Duration::from_secs(3))
+}
+fn capture_with_budget(command:&mut Command,budget:Duration)->io::Result<(String,String)> {
     let mut child=super::command_lifecycle::OwnedChild::spawn(command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()))?;
     let stdout=child.stdout.take().ok_or_else(||io::Error::other("logcat stdout"))?;
     let stderr=child.stderr.take().ok_or_else(||io::Error::other("logcat stderr"))?;
     let(tx,rx)=mpsc::channel();std::thread::spawn(move||{let mut bytes=Vec::new();let result=stdout.take(2*1024*1024).read_to_end(&mut bytes);let _=tx.send((result,bytes));});
     let(etx,erx)=mpsc::channel();std::thread::spawn(move||{let mut bytes=Vec::new();let result=stderr.take(16384).read_to_end(&mut bytes);let _=etx.send((result,bytes));});
-    let deadline=Instant::now()+Duration::from_secs(3);
-    let (read,bytes)=rx.recv_timeout(Duration::from_secs(3)).map_err(|_|io::Error::new(io::ErrorKind::TimedOut,"logcat stdout timeout; capture incomplete"))?;read?;
+    let deadline=Instant::now()+budget;
+    let (read,bytes)=rx.recv_timeout(budget).map_err(|_|io::Error::new(io::ErrorKind::TimedOut,"logcat stdout timeout; capture incomplete"))?;read?;
     let result=match super::command_lifecycle::wait_checked(&mut child,deadline.saturating_duration_since(Instant::now()),||Ok(())) {
         Ok(exit)=>format!("logcat_exit={exit} inputBytes={} limitBytes=2097152 capped={} empty={} complete={}",bytes.len(),bytes.len()==2*1024*1024,bytes.is_empty(),exit.success()&&bytes.len()<2*1024*1024),
         Err(e) if e.kind()==io::ErrorKind::TimedOut=>format!("logcat_exit_timeout partial=true inputBytes={}",bytes.len()),
@@ -244,7 +247,18 @@ fn collect_anr(dir:&Path,source:&Path,status:&mut String) {
     }
     status.push_str(&format!("anrSaved={saved} limitBytes={LIMIT} scanLimitBytes={ANR_SCAN_LIMIT} maxReports=4 scope=SpeedBackup\n"));
 }
-pub fn collect(dir:&Path)->io::Result<()> {collect_from(dir,Path::new("/data/tombstones"),bounded_logcat(),&[])}
+#[path = "target_anr.rs"]
+mod target_anr;
+pub fn collect(dir:&Path)->io::Result<()> {
+    std::thread::scope(|scope| {
+        let worker=std::thread::Builder::new().spawn_scoped(scope,||target_anr::collect(dir));
+        let result=collect_from(dir,Path::new("/data/tombstones"),bounded_logcat(),&[]);
+        if let Ok(handle)=worker {
+            if let Ok(Err(e))=handle.join(){eprintln!("TARGET_ANR_UNAVAILABLE {e}");}
+        }
+        result
+    })
+}
 // Caller-owned evidence: works even if no supervisor exists. Never touches its
 // lock, readiness, worker or live crash directory, and never clears log buffers.
 pub fn capture_start_failure(reason:&str) {

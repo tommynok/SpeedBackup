@@ -44,13 +44,14 @@ final class BackupGuardRelease {
             }
             if (cgroup != 0) {
                 try {
-                    // Backup releases restore the exact baseline of every owned resource. A PID
-                    // frozen by Android before backup can correctly remain frozen after release.
-                    boolean restoreScope = CgroupFreezeUtil.isRestoreAppScope(cgroup, user, pkg);
+                    // Keep the released identities for a scoped backup correction.
+                    CgroupFreezeUtil.FreezeSession scope = CgroupFreezeUtil.releaseScope(cgroup, user, pkg);
+                    boolean restoreScope = scope != null && "restore_app_scope".equals(scope.owner);
                     String r = CgroupFreezeUtil.stop(cgroup, user, pkg); out.append(r);
                     cgroupOk = restored(r, "cgroup-stop", cgroup);
                     String w = wchan == 0 ? "" : ProcessObserverUtil.wchanStatus(user, pkg, "thawed"); out.append(w);
-                    for (int i = 0; restoreScope && i < corrective && wchanMismatch(w); i++) {
+                    for (int i = 0; restoreScope && i < corrective && wchanMismatch(w)
+                            && !CgroupFreezeUtil.onlyPreservedFreezes(scope, w); i++) {
                         out.append(CgroupFreezeUtil.correctiveThawPackage(user, pkg, thawTimeout));
                         w = ProcessObserverUtil.wchanStatus(user, pkg, "thawed"); out.append(w);
                     }
@@ -67,8 +68,23 @@ final class BackupGuardRelease {
                             w = ProcessObserverUtil.wchanStatus(user, pkg, "thawed"); out.append(w);
                         }
                     }
+                    boolean corrected = false;
+                    for (int i = 0; !restoreScope && cgroupOk && i < corrective && wchanMismatch(w); i++) {
+                        String correction = CgroupFreezeUtil.correctiveThawPackage(scope, w, thawTimeout, false);
+                        if (correction.isEmpty()) break;
+                        corrected = true;
+                        out.append(correction);
+                        w = ProcessObserverUtil.wchanStatus(user, pkg, "thawed"); out.append(w);
+                    }
+                    if (corrected) {
+                        String pending = CgroupFreezeUtil.correctiveThawPackage(scope, w, thawTimeout, true);
+                        if (!pending.isEmpty() || w.contains("PROCESS_OBSERVER_WCHAN_ERROR")) {
+                            out.append(pending).append("GUARD_BACKUP_CORRECTIVE_UNCONFIRMED\n");
+                            cgroupOk = false;
+                        }
+                    }
                     // Restore jobs expect the package to run after releasing the guard.
-                    if (restoreScope && wchanMismatch(w)) {
+                    if (restoreScope && wchanMismatch(w) && !CgroupFreezeUtil.onlyPreservedFreezes(scope, w)) {
                         cgroupOk = false;
                         out.append("GUARD_RELEASE_WCHAN_MISMATCH_RETAINED\n");
                     }

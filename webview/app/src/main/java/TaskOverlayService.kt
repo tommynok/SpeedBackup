@@ -29,6 +29,7 @@ internal data class TaskOverlaySnapshot(
     val itemKind: String = "app",
     val packageName: String = "",
     val iconBase64: String = "",
+    val iconUser: Int = -1,
     val modeLabel: String = "任務執行中",
     val appName: String = "準備中",
     val appGlyph: String = "S",
@@ -143,7 +144,7 @@ internal object TaskOverlayState {
 
 /**
  * Plan A: Dynamic Pill floating overlay showing live SpeedBackup backup/restore progress
- * over other apps, with real App icons (PackageManager for backup, JSON icon_png_base64 for
+ * over other apps, with real App icons (DEX-resolved resources for backup, JSON icon_png_base64 for
  * restore), category icons for Media/Wi-Fi/Comms/Verify, and smooth pill <-> card toggle.
  */
 class TaskOverlayService : Service() {
@@ -548,17 +549,6 @@ class TaskOverlayService : Service() {
         return card
     }
 
-    private fun drawableToBitmap(drawable: Drawable, sizePx: Int): Bitmap {
-        if (drawable is BitmapDrawable && drawable.bitmap != null) {
-            return Bitmap.createScaledBitmap(drawable.bitmap, sizePx, sizePx, true)
-        }
-        val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bmp)
-        drawable.setBounds(0, 0, sizePx, sizePx)
-        drawable.draw(canvas)
-        return bmp
-    }
-
     private fun resolveAppBitmap(s: TaskOverlaySnapshot): Bitmap? {
         if (s.itemKind != "app" && s.itemKind != "restore_app") return null
         val sizePx = dp(36f).coerceAtLeast(48)
@@ -580,18 +570,7 @@ class TaskOverlayService : Service() {
                 }
             } catch (_: Exception) {}
         }
-        // 2. Installed system app icon via PackageManager (exact same source as app picker)
-        if (s.packageName.isNotEmpty()) {
-            val key = "pm:$sizePx:${s.packageName}"
-            iconCache.get(key)?.let { return it }
-            try {
-                val d = packageManager.getApplicationIcon(s.packageName)
-                val bmp = drawableToBitmap(d, sizePx)
-                iconCache.put(key, bmp)
-                return bmp
-            } catch (_: Exception) {}
-        }
-        return null
+        return InstalledIcons.bitmap(this,s.iconUser,s.packageName)
     }
 
     private fun attachDrag(view: View, onTap: () -> Unit) {
@@ -663,7 +642,7 @@ class TaskOverlayService : Service() {
         val previous = lastSnapshot
         lastSnapshot = s
         val iconChanged = previous.packageName != s.packageName || previous.itemKind != s.itemKind ||
-            previous.iconBase64 != s.iconBase64
+            previous.iconBase64 != s.iconBase64 || previous.iconUser != s.iconUser
         if (iconChanged) {
             iconJob?.cancel()
             appBitmap = null

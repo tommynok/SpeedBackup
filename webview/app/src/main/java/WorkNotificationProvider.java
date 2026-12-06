@@ -21,6 +21,26 @@ public final class WorkNotificationProvider extends ContentProvider {
 
     @Override public Bundle call(String method, String arg, Bundle data) {
         if (Binder.getCallingUid() != 0) throw new SecurityException("root worker required");
+        if ("schedule-result".equals(method)) {
+            if (arg == null || arg.length() > 200) throw new IllegalArgumentException("invalid schedule result");
+            Context context = getContext();
+            String language = context.getSharedPreferences(WorkGuardService.PREFS, 0).getString("uiLanguage", "zh-Hant");
+            NativeCatalog catalog = NativeCatalog.Companion.get(context);
+            String title = "zh-Hans".equals(language) ? "定时备份" : "排程備份";
+            data = new Bundle();
+            NotificationChannel ch = new NotificationChannel("scheduled-backup-silent", title, NotificationManager.IMPORTANCE_LOW);
+            ch.setSound(null, null);
+            ch.enableVibration(false);
+            data.putParcelable("channel", ch);
+            data.putString("title", title);
+            data.putString("text", catalog.text(arg, language));
+            data.putString("tag", "scheduled-backup");
+            data.putInt("id", 1445);
+            data.putBoolean("showWhen", true);
+            data.putLong("when", System.currentTimeMillis());
+            data.putBoolean("autoCancel", true);
+            method = "post";
+        }
         if (!"post".equals(method) || data == null) throw new IllegalArgumentException("invalid request");
         long token = Binder.clearCallingIdentity();
         try {

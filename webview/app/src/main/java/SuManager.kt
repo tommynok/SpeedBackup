@@ -12,9 +12,11 @@ internal data class SuManager(val name: String, val pkg: String?) {
         private val reSukiPackage = "com.resukisu.resukisu"
 
         // A visible manager offers a navigation target only. It does not identify su.
-        fun onlyInstalledManager(pm: android.content.pm.PackageManager): SuManager? =
+        fun onlyLaunchableManager(pm: android.content.pm.PackageManager): Pair<SuManager, android.content.Intent>? =
             listOf(apatch, magiskManager, kernelSu, kernelSuNext, suki, SuManager("ReSukiSU／BakaSU", reSukiPackage))
-                .filter { pm.getLaunchIntentForPackage(requireNotNull(it.pkg)) != null }.singleOrNull()
+                .asSequence().mapNotNull { manager ->
+                    pm.getLaunchIntentForPackage(requireNotNull(manager.pkg))?.let { manager to it }
+                }.take(2).toList().singleOrNull()
 
         fun detect(): SuManager? {
             val process = try {

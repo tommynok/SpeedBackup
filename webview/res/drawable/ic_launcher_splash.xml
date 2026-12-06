@@ -1,0 +1,238 @@
+<?xml version="1.0" encoding="utf-8"?>
+<animated-vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:drawable="@drawable/ic_launcher_splash_vector">
+
+    <!-- 1. NAS Chassis appears: 0ms..190ms -->
+    <target android:name="nas_chassis_group">
+        <aapt:attr name="android:animation">
+            <set android:ordering="together">
+                <objectAnimator
+                    android:duration="190"
+                    android:interpolator="@android:interpolator/fast_out_slow_in"
+                    android:propertyName="scaleX"
+                    android:startOffset="0"
+                    android:valueFrom="0.90"
+                    android:valueTo="1.0"
+                    android:valueType="floatType" />
+                <objectAnimator
+                    android:duration="190"
+                    android:interpolator="@android:interpolator/fast_out_slow_in"
+                    android:propertyName="scaleY"
+                    android:startOffset="0"
+                    android:valueFrom="0.90"
+                    android:valueTo="1.0"
+                    android:valueType="floatType" />
+            </set>
+        </aapt:attr>
+    </target>
+    <target android:name="nas_body_path">
+        <aapt:attr name="android:animation">
+            <set android:ordering="together">
+                <objectAnimator android:duration="170" android:propertyName="fillAlpha" android:startOffset="0" android:valueFrom="0" android:valueTo="1" android:valueType="floatType" />
+                <objectAnimator android:duration="170" android:propertyName="strokeAlpha" android:startOffset="0" android:valueFrom="0" android:valueTo="1" android:valueType="floatType" />
+            </set>
+        </aapt:attr>
+    </target>
+    <target android:name="nas_feet_path">
+        <aapt:attr name="android:animation">
+            <objectAnimator android:duration="170" android:propertyName="fillAlpha" android:startOffset="0" android:valueFrom="0" android:valueTo="1" android:valueType="floatType" />
+        </aapt:attr>
+    </target>
+    <target android:name="nas_slots_path">
+        <aapt:attr name="android:animation">
+            <objectAnimator android:duration="170" android:propertyName="fillAlpha" android:startOffset="20" android:valueFrom="0" android:valueTo="1" android:valueType="floatType" />
+        </aapt:attr>
+    </target>
+
+    <!-- 2. Bottom Drive (drive_3) hot-swap slide in: 95ms..335ms -->
+    <target android:name="drive_3_group">
+        <aapt:attr name="android:animation">
+            <objectAnimator
+                android:duration="240"
+                android:interpolator="@android:interpolator/overshoot"
+                android:propertyName="translateX"
+                android:startOffset="95"
+                android:valueFrom="220"
+                android:valueTo="0"
+                android:valueType="floatType" />
+        </aapt:attr>
+    </target>
+    <target android:name="drive_3_body">
+        <aapt:attr name="android:animation">
+            <objectAnimator android:duration="120" android:propertyName="fillAlpha" android:startOffset="95" android:valueFrom="0" android:valueTo="1" android:valueType="floatType" />
+        </aapt:attr>
+    </target>
+    <target android:name="drive_3_highlight">
+        <aapt:attr name="android:animation">
+            <objectAnimator android:duration="120" android:propertyName="fillAlpha" android:startOffset="95" android:valueFrom="0" android:valueTo="1" android:valueType="floatType" />
+        </aapt:attr>
+    </target>
+    <target android:name="drive_3_latch">
+        <aapt:attr name="android:animation">
+            <objectAnimator android:duration="120" android:propertyName="fillAlpha" android:startOffset="95" android:valueFrom="0" android:valueTo="1" android:valueType="floatType" />
+        </aapt:attr>
+    </target>
+    <target android:name="drive_3_grip">
+        <aapt:attr name="android:animation">
+            <objectAnimator android:duration="120" android:propertyName="fillAlpha" android:startOffset="95" android:valueFrom="0" android:valueTo="1" android:valueType="floatType" />
+        </aapt:attr>
+    </target>
+    <target android:name="led_3_path">
+        <aapt:attr name="android:animation">
+            <set android:ordering="together">
+                <objectAnimator android:duration="110" android:propertyName="fillAlpha" android:startOffset="95" android:valueFrom="0" android:valueTo="1" android:valueType="floatType" />
+                <objectAnimator android:duration="150" android:propertyName="fillColor" android:startOffset="285" android:valueFrom="#FF64748B" android:valueTo="#FFC6F432" android:valueType="colorType" />
+                <objectAnimator android:duration="150" android:propertyName="fillColor" android:startOffset="435" android:valueFrom="#FFC6F432" android:valueTo="#FF4ADE80" android:valueType="colorType" />
+            </set>
+        </aapt:attr>
+    </target>
+
+    <!-- 3. Middle Drive (drive_2) hot-swap slide in: 175ms..415ms -->
+    <target android:name="drive_2_group">
+        <aapt:attr name="android:animation">
+            <objectAnimator
+                android:duration="240"
+                android:interpolator="@android:interpolator/overshoot"
+                android:propertyName="translateX"
+                android:startOffset="175"
+                android:valueFrom="220"
+                android:valueTo="0"
+                android:valueType="floatType" />
+        </aapt:attr>
+    </target>
+    <target android:name="drive_2_body">
+        <aapt:attr name="android:animation">
+            <objectAnimator android:duration="120" android:propertyName="fillAlpha" android:startOffset="175" android:valueFrom="0" android:valueTo="1" android:valueType="floatType" />
+        </aapt:attr>
+    </target>
+    <target android:name="drive_2_highlight">
+        <aapt:attr name="android:animation">
+            <objectAnimator android:duration="120" android:propertyName="fillAlpha" android:startOffset="175" android:valueFrom="0" android:valueTo="1" android:valueType="floatType" />
+        </aapt:attr>
+    </target>
+    <target android:name="drive_2_latch">
+        <aapt:attr name="android:animation">
+            <objectAnimator android:duration="120" android:propertyName="fillAlpha" android:startOffset="175" android:valueFrom="0" android:valueTo="1" android:valueType="floatType" />
+        </aapt:attr>
+    </target>
+    <target android:name="drive_2_grip">
+        <aapt:attr name="android:animation">
+            <objectAnimator android:duration="120" android:propertyName="fillAlpha" android:startOffset="175" android:valueFrom="0" android:valueTo="1" android:valueType="floatType" />
+        </aapt:attr>
+    </target>
+    <target android:name="led_2_path">
+        <aapt:attr name="android:animation">
+            <set android:ordering="together">
+                <objectAnimator android:duration="110" android:propertyName="fillAlpha" android:startOffset="175" android:valueFrom="0" android:valueTo="1" android:valueType="floatType" />
+                <objectAnimator android:duration="150" android:propertyName="fillColor" android:startOffset="365" android:valueFrom="#FF64748B" android:valueTo="#FFC6F432" android:valueType="colorType" />
+                <objectAnimator android:duration="150" android:propertyName="fillColor" android:startOffset="515" android:valueFrom="#FFC6F432" android:valueTo="#FF4ADE80" android:valueType="colorType" />
+            </set>
+        </aapt:attr>
+    </target>
+
+    <!-- 4. Top Drive (drive_1) hot-swap slide in: 255ms..495ms -->
+    <target android:name="drive_1_group">
+        <aapt:attr name="android:animation">
+            <objectAnimator
+                android:duration="240"
+                android:interpolator="@android:interpolator/overshoot"
+                android:propertyName="translateX"
+                android:startOffset="255"
+                android:valueFrom="220"
+                android:valueTo="0"
+                android:valueType="floatType" />
+        </aapt:attr>
+    </target>
+    <target android:name="drive_1_body">
+        <aapt:attr name="android:animation">
+            <objectAnimator android:duration="120" android:propertyName="fillAlpha" android:startOffset="255" android:valueFrom="0" android:valueTo="1" android:valueType="floatType" />
+        </aapt:attr>
+    </target>
+    <target android:name="drive_1_highlight">
+        <aapt:attr name="android:animation">
+            <objectAnimator android:duration="120" android:propertyName="fillAlpha" android:startOffset="255" android:valueFrom="0" android:valueTo="1" android:valueType="floatType" />
+        </aapt:attr>
+    </target>
+    <target android:name="drive_1_latch">
+        <aapt:attr name="android:animation">
+            <objectAnimator android:duration="120" android:propertyName="fillAlpha" android:startOffset="255" android:valueFrom="0" android:valueTo="1" android:valueType="floatType" />
+        </aapt:attr>
+    </target>
+    <target android:name="drive_1_grip">
+        <aapt:attr name="android:animation">
+            <objectAnimator android:duration="120" android:propertyName="fillAlpha" android:startOffset="255" android:valueFrom="0" android:valueTo="1" android:valueType="floatType" />
+        </aapt:attr>
+    </target>
+    <target android:name="led_1_path">
+        <aapt:attr name="android:animation">
+            <set android:ordering="together">
+                <objectAnimator android:duration="110" android:propertyName="fillAlpha" android:startOffset="255" android:valueFrom="0" android:valueTo="1" android:valueType="floatType" />
+                <objectAnimator android:duration="150" android:propertyName="fillColor" android:startOffset="445" android:valueFrom="#FF64748B" android:valueTo="#FFC6F432" android:valueType="colorType" />
+                <objectAnimator android:duration="150" android:propertyName="fillColor" android:startOffset="595" android:valueFrom="#FFC6F432" android:valueTo="#FF4ADE80" android:valueType="colorType" />
+            </set>
+        </aapt:attr>
+    </target>
+
+    <!-- 5. Lightning Bolt Power-On Strike: 470ms..760ms -->
+    <target android:name="bolt_group">
+        <aapt:attr name="android:animation">
+            <set android:ordering="together">
+                <objectAnimator
+                    android:duration="280"
+                    android:interpolator="@android:interpolator/overshoot"
+                    android:propertyName="translateX"
+                    android:startOffset="470"
+                    android:valueFrom="18"
+                    android:valueTo="0"
+                    android:valueType="floatType" />
+                <objectAnimator
+                    android:duration="280"
+                    android:interpolator="@android:interpolator/overshoot"
+                    android:propertyName="translateY"
+                    android:startOffset="470"
+                    android:valueFrom="-44"
+                    android:valueTo="0"
+                    android:valueType="floatType" />
+                <objectAnimator
+                    android:duration="280"
+                    android:interpolator="@android:interpolator/overshoot"
+                    android:propertyName="scaleX"
+                    android:startOffset="470"
+                    android:valueFrom="0.72"
+                    android:valueTo="1.0"
+                    android:valueType="floatType" />
+                <objectAnimator
+                    android:duration="280"
+                    android:interpolator="@android:interpolator/overshoot"
+                    android:propertyName="scaleY"
+                    android:startOffset="470"
+                    android:valueFrom="0.72"
+                    android:valueTo="1.0"
+                    android:valueType="floatType" />
+            </set>
+        </aapt:attr>
+    </target>
+    <target android:name="bolt_path">
+        <aapt:attr name="android:animation">
+            <set android:ordering="together">
+                <objectAnimator
+                    android:duration="170"
+                    android:interpolator="@android:interpolator/decelerate_cubic"
+                    android:propertyName="fillAlpha"
+                    android:startOffset="470"
+                    android:valueFrom="0"
+                    android:valueTo="1"
+                    android:valueType="floatType" />
+                <objectAnimator
+                    android:duration="170"
+                    android:interpolator="@android:interpolator/decelerate_cubic"
+                    android:propertyName="strokeColor"
+                    android:startOffset="470"
+                    android:valueFrom="#000B111C"
+                    android:valueTo="#FF0B111C"
+                    android:valueType="colorType" />
+            </set>
+        </aapt:attr>
+    </target>
+</animated-vector>

@@ -53,21 +53,8 @@ fn ui_context()->io::Result<(String,u32)> {
     let exe=std::env::current_exe()?;
     let dex=exe.parent().ok_or_else(||err("native parent"))?.join("classes.dex");
     let metadata=||->io::Result<String>{
-        // The path is only a rendezvous hint, never authoritative metadata.
-        // Authenticate the kernel peer before accepting a daemon response.
-        if let Ok(path)=std::env::var("SPEEDBACKUP_DEX_HEALTH_SOCKET") {
-            if let Ok(mut s)=UiStream::connect(path) {
-                unsafe extern "C"{fn getsockopt(fd:i32,l:i32,o:i32,v:*mut std::ffi::c_void,n:*mut u32)->i32;}
-                let mut cred=[0u32;3];let mut size=12u32;
-                if unsafe{getsockopt(s.as_raw_fd(),1,17,cred.as_mut_ptr().cast(),&mut size)}!=0||size!=12||cred[1]!=0{return Err(err("metadata peer"));}
-                s.set_read_timeout(Some(Duration::from_secs(8)))?;s.set_write_timeout(Some(Duration::from_secs(2)))?;
-                s.write_all(b"ui-socket-metadata\n")?;s.shutdown(std::net::Shutdown::Write)?;
-                let mut text=String::new();s.take(8193).read_to_string(&mut text)?;
-                if text.len()>8192{return Err(err("metadata length"));}
-                if text.starts_with("RESULT 0 OK\n") {
-                    if let Some(line)=text.lines().last(){return Ok(line.into());}
-                }
-            }
+        if let Ok(text)=root_dex_reply(b"ui-socket-metadata\n",8192,8){
+            return Ok(text.trim_end_matches('\n').to_owned());
         }
         let (status,text)=bounded_output(Command::new("/system/bin/app_process").current_dir("/").env("CLASSPATH",&dex).args(["/system/bin","com.xayah.dex.AppListReturn","--socket-metadata"]),10)?;
         if !status.success(){return Err(err("host metadata unavailable"));}Ok(text.trim_end_matches('\n').into())
@@ -473,6 +460,7 @@ struct Row {
     marker: usize,
     apk_start: usize,
 }
+const RETIRED_REMOTE_PAIRING_ROW: &str = "@bluetooth:pairs";
 pub(super) const LIST_SCHEMA: &str = "speedbackup.list.v1";
 
 pub(super) fn is_json_list(text: &str) -> bool {
@@ -502,6 +490,7 @@ fn parse_json_rows(text: &str, kind: &str) -> io::Result<Vec<Row>> {
         if label.is_empty() || label.len() > 1024 || label.chars().any(char::is_control) {
             return Err(err("JSON 清單名稱無效"));
         }
+        if kind == "remote" && label == RETIRED_REMOTE_PAIRING_ROW { continue; }
         if kind == "apps" {
             let pkg = obj.get("pkg").and_then(|v| v.as_str()).ok_or_else(|| err("JSON 清單缺少 pkg"))?;
             if !package(pkg) || label.starts_with(['#', '＃', '!', '！']) {
@@ -524,7 +513,7 @@ fn parse_json_rows(text: &str, kind: &str) -> io::Result<Vec<Row>> {
             }
             let telephony = matches!(label, "@telephony:messages" | "@telephony:calls");
             let safe = !label.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | '#' | '＃')) && !matches!(label, "." | "..");
-            let archive = [".tar", ".tar.zst", ".tar.gz", ".tar.bz2", ".tar.xz", ".tar.lz4", ".tar.lzma", ".tar.lzo"].iter().any(|ext| label.ends_with(ext));
+            let archive = super::restore_item::archive_stem(label).is_some();
             let valid = safe && if kind == "media" { archive } else { telephony || (!label.contains(':') && !label.starts_with('@')) };
             if !valid {
                 return Err(err("清單包含不支援的有效項目，未修改原檔"));
@@ -705,12 +694,13 @@ fn selection_rows(text:&str,kind:&str)->io::Result<Vec<Row>> {
         let entry=body.split(" #").next().unwrap().trim_end();
         let apk=kind=="remote"&&entry.starts_with(['!','！']);
         let name=if apk {&entry[entry.chars().next().unwrap().len_utf8()..]}else{entry};
+        if kind=="remote" && name==RETIRED_REMOTE_PAIRING_ROW {continue;}
         if apk&&!remote_apk_supported(name){return Err(err("此項目不支援僅 APK"));}
         let telephony=matches!(name,"@telephony:messages"|"@telephony:calls");
         // Generated prose begins '# '; uncommented records and '#record' remain selectable.
         if disabled && rest.starts_with([' ','\t']) && !telephony {continue;}
         let safe=!name.is_empty() && name.len()<=1024 && !name.chars().any(|c|c.is_control()||matches!(c,'/'|'\\'|'#'|'＃')) && !matches!(name,"."|"..");
-        let archive=[".tar",".tar.zst",".tar.gz",".tar.bz2",".tar.xz",".tar.lz4",".tar.lzma",".tar.lzo"].iter().any(|ext|name.ends_with(ext));
+        let archive=super::restore_item::archive_stem(name).is_some();
         let valid=safe && if kind=="media" {archive} else {telephony||(!name.contains(':')&&!name.starts_with('@'))};
         if !valid {if disabled {continue;}return Err(err("清單包含不支援的有效項目，未修改原檔"));}
         if !seen.insert(name.to_string()){return Err(err("清單有重複項目，請先確認原檔"));}
@@ -1054,6 +1044,12 @@ impl Session {
     }
     fn save(&self, body: &str) -> io::Result<()> {
         let output = edit(&self.original, &self.rows, body,self.selection_kind.as_deref())?;
+        if self.selection_kind.as_deref()==Some("remote") {
+            let missing=missing_restore_labels(self)?;
+            if !missing.is_empty() && selection_rows(&output,"remote")?.iter().any(|r|r.enabled && missing.contains(&r.label)) {
+                return Err(err("缺少清冊，請重新選擇還原項目"));
+            }
+        }
         self.save_text(&output)
     }
     fn save_text(&self, output: &str) -> io::Result<()> {
@@ -1154,6 +1150,51 @@ fn parse_icon_map(text:&str,include_icons:bool)->BTreeMap<String,(String,String)
     }}
     names
 }
+fn index_loose_restore_metadata(list:&Path, inventory:&Path) -> io::Result<()> {
+    let session=Session::new_kind(list,Some("remote"))?;
+    let files=fs::read_to_string(inventory)?;
+    let labels:BTreeSet<_>=files.lines().filter_map(|f|f.strip_suffix("/app_details.json")).collect();
+    let mut out=String::new();
+    for row in &session.rows {
+        if remote_apk_supported(&row.label) && !labels.contains(row.label.as_str()) {
+            out.push_str(&format!("{}\t@missing-metadata\n",row.label));
+        }
+    }
+    super::publish_file::publish_bytes_guarded(out.as_bytes(),&icon_map_path(list)?,Some(0o600),false,&mut ||session.unchanged())?;
+    Ok(())
+}
+
+fn missing_restore_labels(session: &Session) -> io::Result<BTreeSet<String>> {
+    if session.selection_kind.as_deref() != Some("remote") { return Ok(BTreeSet::new()); }
+    let path = icon_map_path(&session.path)?;
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(text.lines().filter_map(|line| line.strip_suffix("\t@missing-metadata").map(str::to_owned)).collect()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(BTreeSet::new()),
+        Err(e) => Err(e),
+    }
+}
+
+fn covered_restore_items(args: &[String]) -> io::Result<()> {
+    let root = Path::new(&args[2]);
+    if !fs::symlink_metadata(root)?.is_dir() { return Err(err("restore metadata root")); }
+    let rows = selection_rows(&read(Path::new(&args[1]))?.0, "remote")?;
+    let mut kept = String::new();
+    let mut missing = String::new();
+    for row in rows.iter().filter(|row| row.enabled) {
+        let dir = root.join(&row.label);
+        if remote_apk_supported(&row.label) && !(fs::symlink_metadata(&dir).is_ok_and(|m|m.is_dir()) &&
+            fs::symlink_metadata(dir.join("app_details.json")).is_ok_and(|m|m.is_file() && m.len()>0)) {
+            missing.push_str(&row.label);
+            missing.push('\n');
+        } else {
+            if row.data_only { kept.push('!'); }
+            kept.push_str(&row.label);
+            kept.push('\n');
+        }
+    }
+    fs::write(&args[3], kept)?;
+    fs::write(&args[4], missing)
+}
 fn build_icon_map(args:&[String])->io::Result<()> {
     // Internal CLI: selection-web --icon-map LIST METADATA_ROOT. No HTTP file paths.
     let list=Path::new(&args[1]);let root=Path::new(&args[2]);
@@ -1186,6 +1227,11 @@ fn build_icon_map(args:&[String])->io::Result<()> {
                 out.push_str(&format!("{}\t{pkg}\t{icon}\t{}\n",row.label,u8::from(module)));
             }
         }}
+        if session.selection_kind.as_deref()==Some("remote") && remote_apk_supported(name) &&
+            !fs::symlink_metadata(directory.join("app_details.json")).is_ok_and(|m|m.is_file() && m.len()>0) {
+            out.push_str(&format!("{}\t@missing-metadata\n",row.label));
+            continue;
+        }
         if out.len()==before {if let Some(pkg)=fallback.get(&row.pkg){out.push_str(&format!("{}\t{pkg}\n",row.label));}}
     }
     let dest=icon_map_path(list)?;
@@ -1200,6 +1246,23 @@ struct Icons {
     user: String,
     packages:BTreeMap<String,String>,
     attempted:BTreeSet<String>,
+}
+fn installed_icon_packages<'a>(rows: &[&str], mapping: &'a BTreeMap<String,String>) -> Vec<&'a str> {
+    rows.iter().filter_map(|id| mapping.get(*id).map(String::as_str))
+        .filter(|pkg| package(pkg)).collect::<BTreeSet<_>>().into_iter().collect()
+}
+#[cfg(test)]
+#[test]
+fn remote_delete_icons_only_query_installed_package_names() {
+    let mapping = BTreeMap::from([
+        ("row-1".into(), "com.example.app".into()),
+        ("row-2".into(), "@manage:wifi".into()),
+        ("row-3".into(), "@manage:media:Pictures.tar".into()),
+        ("row-4".into(), "@manage:calls".into()),
+        ("row-5".into(), "@manage:messages".into()),
+    ]);
+    assert_eq!(installed_icon_packages(&["row-1","row-2","row-3","row-4","row-5"], &mapping), ["com.example.app"]);
+    assert!(installed_icon_packages(&["row-2","row-3"], &mapping).is_empty());
 }
 impl Icons {
     fn get(&mut self, body: &str, rows: &[Row], task: Option<&mut ReturnTask>) -> io::Result<String> {
@@ -1221,10 +1284,16 @@ impl Icons {
             for p in &missing {
                 self.values.entry((*p).into()).or_default();
             }
-            let packages:Vec<&str>=missing.iter().filter_map(|id|self.packages.get(*id).map(String::as_str)).collect::<BTreeSet<_>>().into_iter().collect();
+            // Management rows have local glyphs. Their @manage:* identifiers are
+            // valid selection identities but are not Android package names.
+            let packages:Vec<_>=installed_icon_packages(&missing, &self.packages);
             let batch=if packages.is_empty(){Ok(String::new())}else if web_console::managed(){web_console::icons(&self.user,&packages)}else{task.ok_or_else(||err("APK icon session unavailable"))
                 .and_then(|t|t.icons(&self.user,&packages))};
-            if let Ok(output) = batch {
+            {
+                let output = batch?;
+                if !packages.is_empty() && output.is_empty() {
+                    return Err(err("icon controller returned an empty batch"));
+                }
                 for p in &missing {self.attempted.insert((*p).into());}
                 for line in output.lines() {
                     if let Some((pkg, value)) = line.split_once('\t') {
@@ -1336,6 +1405,67 @@ fn read_theme() -> io::Result<String> {
     ))
 }
 
+fn installed_package_rows(request:&str)->io::Result<String>{
+    let (user,filter)=request.split_once('\t').ok_or_else(||err("invalid package filter"))?;
+    if user.is_empty() || user.len()>5 || !user.bytes().all(|b|b.is_ascii_digit()) || !matches!(filter,"all"|"system"){
+        return Err(err("invalid package filter"));
+    }
+    const LIMIT:usize=4*1024*1024;
+    let args=format!("{user}\npickerRows\n{filter}\n");
+    let request=format!("hiddenapi\nappInventorySnapshot\n1\n{}\n{args}",args.len());
+    if let Ok(payload)=root_dex_reply(request.as_bytes(),LIMIT,10){
+        if payload.starts_with('['){return Ok(payload);}
+    }
+    let dex=std::env::current_exe()?.with_file_name("classes.dex");
+    let (status,body)=bounded_output_limit(Command::new("/system/bin/app_process").current_dir("/").env("CLASSPATH",dex)
+        .args(["/system/bin","com.xayah.dex.HiddenApiUtil","appInventorySnapshot",user,"pickerRows",filter]),8,LIMIT)?;
+    if !status.success() || !body.starts_with('['){return Err(err("DEX package inventory unavailable"));}
+    Ok(body)
+}
+#[cfg(all(test,target_os="android"))]
+#[test]
+#[ignore = "requires an isolated RootDaemon and its matching classes.dex next to the test binary"]
+fn settings_picker_matches_android_package_lists() {
+    for filter in ["all","system"] {
+        let body=format!("0\npickerRows\n{filter}\n");
+        let hot=format!("hiddenapi\nappInventorySnapshot\n1\n{}\n{body}",body.len());
+        let direct=root_dex_reply(hot.as_bytes(),4*1024*1024,10).unwrap();
+        let read=|data:&str| {
+            let rows:Vec<(String,String)>=serde_json::from_str(data).unwrap();
+            assert!(rows.iter().all(|(pkg,label)|!pkg.is_empty()&&!label.trim().is_empty()));
+            rows.into_iter().map(|(pkg,_)|pkg).collect::<BTreeSet<_>>()
+        };
+        let via_api=installed_package_rows(&format!("0\t{filter}")).unwrap();
+        let mut cmd=Command::new("/system/bin/cmd");
+        cmd.args(["package","list","packages"]);
+        if filter=="system"{cmd.arg("-s");}
+        let expected=cmd.args(["--user","0"]).output().unwrap();
+        assert!(expected.status.success());
+        let pm=String::from_utf8(expected.stdout).unwrap().lines().map(|line|line.strip_prefix("package:").unwrap().to_owned()).collect::<BTreeSet<_>>();
+        assert_eq!(read(&direct),pm);
+        assert_eq!(read(&via_api),pm);
+        println!("DEX picker {filter}: {} packages match Android",pm.len());
+    }
+    assert!(installed_package_rows("0\tsystem\nrefresh").is_err());
+}
+
+fn root_dex_reply(request:&[u8],limit:usize,timeout:u64)->io::Result<String>{
+    let path=std::env::var_os("SPEEDBACKUP_DEX_HEALTH_SOCKET").ok_or_else(||err("DEX socket unavailable"))?;
+    let mut socket=UiStream::connect(path)?;
+    unsafe extern "C"{fn getsockopt(fd:i32,l:i32,o:i32,v:*mut std::ffi::c_void,n:*mut u32)->i32;}
+    let mut cred=[0u32;3];let mut size=12u32;
+    if unsafe{getsockopt(socket.as_raw_fd(),1,17,cred.as_mut_ptr().cast(),&mut size)}!=0||size!=12||cred[1]!=0{return Err(err("DEX peer identity"));}
+    socket.set_read_timeout(Some(Duration::from_secs(timeout)))?;
+    socket.set_write_timeout(Some(Duration::from_secs(2)))?;
+    socket.write_all(request)?;
+    socket.shutdown(std::net::Shutdown::Write)?;
+    let mut frame=String::new();
+    socket.take((limit+128) as u64).read_to_string(&mut frame)?;
+    let (length,body)=frame.strip_prefix("RESULT 0 OK\n").and_then(|s|s.split_once('\n')).ok_or_else(||err("DEX response"))?;
+    if body.len()>limit || length.parse::<usize>().ok()!=Some(body.len()){return Err(err("DEX frame length"));}
+    Ok(body.to_owned())
+}
+
 fn device_users() -> io::Result<String> {
     let (status, text) = bounded_output(Command::new("/system/bin/pm").args(["list", "users"]), 3)?;
     if !status.success() { return Err(err("無法列出手機使用者")); }
@@ -1352,6 +1482,9 @@ fn device_users() -> io::Result<String> {
 }
 
 fn bounded_output(command: &mut Command, seconds: u64) -> io::Result<(std::process::ExitStatus, String)> {
+    bounded_output_limit(command,seconds,4096)
+}
+fn bounded_output_limit(command:&mut Command,seconds:u64,limit:usize)->io::Result<(std::process::ExitStatus,String)> {
     let deadline = Instant::now() + Duration::from_secs(seconds);
     let rebind=command.get_args().any(|a|a=="--rebind-origin"||a=="--prepare-origin"||a=="--grant-overlay");
     let mut child = super::command_lifecycle::OwnedChild::spawn(command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(if rebind{Stdio::inherit()}else{Stdio::null()}))?;
@@ -1360,13 +1493,13 @@ fn bounded_output(command: &mut Command, seconds: u64) -> io::Result<(std::proce
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let mut out = Vec::new();
-            let result = stdout.take(4097).read_to_end(&mut out);
+            let result = stdout.take((limit+1) as u64).read_to_end(&mut out);
             let _ = tx.send((result, out));
         });
         let (read, bytes) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .map_err(|_| err("helper timeout"))?;
         read?;
-        if bytes.len() > 4096 { return Err(err("helper output limit")); }
+        if bytes.len() > limit { return Err(err("helper output limit")); }
         let text = String::from_utf8(bytes).map_err(|_| err("helper encoding"))?;
         let status=super::command_lifecycle::wait_checked(&mut child,deadline.saturating_duration_since(Instant::now()),||Ok(()))?;
         if let Some(signal)=std::os::unix::process::ExitStatusExt::signal(&status) {
@@ -1406,7 +1539,27 @@ struct ReturnTask {
     lines: std::sync::mpsc::Receiver<String>,
     held: bool,
     icon_lines: std::sync::mpsc::Receiver<String>,
-    icons_disabled: bool,
+    icon_in_flight: bool,
+}
+#[test]
+fn icon_channel_recovers_after_failure_and_late_reply() -> io::Result<()> {
+    let child = Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::null()).spawn()?;
+    let (_, lines) = std::sync::mpsc::channel();
+    let (sender, icon_lines) = std::sync::mpsc::channel();
+    let mut task = ReturnTask {child, lines, held:false, icon_lines, icon_in_flight:false};
+    task.begin_icons("0", &["com.test.first"])?;
+    sender.send(String::new()).unwrap();
+    assert!(task.poll_icons().is_err());
+    task.begin_icons("0", &["com.test.second"])?;
+    sender.send("com.test.second:valid".into()).unwrap();
+    assert_eq!(task.poll_icons()?.as_deref(), Some("com.test.second\tvalid\n"));
+    assert!(task.icons("0", &["com.test.late"]).is_err());
+    assert!(task.begin_icons("0", &["com.test.next"]).is_err());
+    sender.send("com.test.late:stale".into()).unwrap();
+    task.begin_icons("0", &["com.test.next"])?;
+    sender.send("com.test.next:fresh".into()).unwrap();
+    assert_eq!(task.poll_icons()?.as_deref(), Some("com.test.next\tfresh\n"));
+    Ok(())
 }
 impl Drop for ReturnTask {
     fn drop(&mut self) {
@@ -1453,7 +1606,7 @@ impl ReturnTask {
             .ok()?;
         let (tx, lines) = std::sync::mpsc::sync_channel(3);
         let (icon_tx, icon_lines)=std::sync::mpsc::sync_channel(1);
-        let mut state = Self { child, lines, held: false, icon_lines, icons_disabled:false };
+        let mut state = Self { child, lines, held: false, icon_lines, icon_in_flight:false };
         let mut stdout = io::BufReader::new(state.child.stdout.take()?);
         let reader_events=events.clone();
         std::thread::spawn(move || {
@@ -1534,28 +1687,39 @@ impl ReturnTask {
         }
     }
     fn begin_icons(&mut self,user:&str,packages:&[&str])->io::Result<()> {
-        if self.icons_disabled || user.is_empty() || user.len()>5 || !user.bytes().all(|b|b.is_ascii_digit()){return Err(err("APK icon session unavailable"));}
-        self.child.stdin.as_mut().ok_or_else(||err("icon channel"))?.write_all(format!("ICONS\t{}\t{}\n",user,packages.join("\t")).as_bytes())
+        if user.is_empty() || user.len()>5 || !user.bytes().all(|b|b.is_ascii_digit()) {
+            return Err(err("invalid icon user"));
+        }
+        if self.icon_in_flight {
+            // A previous caller timed out. Consume exactly its response before
+            // writing another command to this ordered, untagged pipe.
+            match self.icon_lines.try_recv() {
+                Ok(_) => self.icon_in_flight=false,
+                Err(std::sync::mpsc::TryRecvError::Empty) => return Err(err("previous icon batch pending")),
+                Err(_) => return Err(err("APK icon disconnected")),
+            }
+        }
+        self.child.stdin.as_mut().ok_or_else(||err("icon channel"))?
+            .write_all(format!("ICONS\t{}\t{}\n",user,packages.join("\t")).as_bytes())?;
+        self.icon_in_flight=true;
+        Ok(())
+    }
+    fn finish_icons(&mut self,line:String)->io::Result<String>{
+        self.icon_in_flight=false;
+        if line.is_empty(){return Err(err("APK icon batch unavailable"));}
+        Ok(line.split(';').filter_map(|row|row.split_once(':')).map(|(p,v)|format!("{p}\t{v}\n")).collect())
     }
     fn poll_icons(&mut self)->io::Result<Option<String>> {
         match self.icon_lines.try_recv(){
-            Ok(line)=>Ok(Some(line.split(';').filter_map(|row|row.split_once(':')).map(|(p,v)|format!("{p}\t{v}\n")).collect())),
+            Ok(line)=>self.finish_icons(line).map(Some),
             Err(std::sync::mpsc::TryRecvError::Empty)=>Ok(None),
-            Err(_)=>{self.icons_disabled=true;Err(err("APK icon disconnected"))}
+            Err(_)=>Err(err("APK icon disconnected")),
         }
     }
     fn icons(&mut self,user:&str,packages:&[&str])->io::Result<String>{
-        if self.icons_disabled || user.is_empty() || user.len()>5 || !user.bytes().all(|b|b.is_ascii_digit()){
-            return Err(err("APK icon session unavailable"));
-        }
-        let request=format!("ICONS\t{}\t{}\n",user,packages.join("\t"));
-        let result=(||{
-            self.child.stdin.as_mut().ok_or_else(||err("icon channel"))?.write_all(request.as_bytes())?;
-            let line=self.icon_lines.recv_timeout(Duration::from_secs(8)).map_err(|_|err("APK icon timeout"))?;
-            Ok(line.split(';').filter_map(|row|row.split_once(':')).map(|(p,v)|format!("{p}\t{v}\n")).collect())
-        })();
-        if result.is_err(){self.icons_disabled=true;}
-        result
+        self.begin_icons(user,packages)?;
+        let line=self.icon_lines.recv_timeout(Duration::from_secs(8)).map_err(|_|err("APK icon response unavailable"))?;
+        self.finish_icons(line)
     }
 
     fn externally_closed(&mut self) -> bool {
@@ -1788,6 +1952,7 @@ fn serve_kind(args: &[String], selection:Option<&str>) -> io::Result<i32> {
     let mut theme_cache: Option<(Instant, io::Result<String>)> = None;
     // Enumeration may wait on Android's package service. Keep it off the
     // editor dispatcher so drafts, navigation and cancellation stay responsive.
+    let packages_busy=std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let users_busy=std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let started = Instant::now();
     let mut last = started;
@@ -2020,6 +2185,20 @@ fn serve_kind(args: &[String], selection:Option<&str>) -> io::Result<i32> {
             ("GET", "/api/ping") => {
                 let _ = respond(&mut stream, "200 OK", "text/plain", "ok");
             }
+            ("POST", "/api/installed-packages") => {
+                if packages_busy.swap(true,std::sync::atomic::Ordering::AcqRel) {
+                    let _=respond(&mut stream,"503 Service Unavailable","text/plain","Package list busy");
+                } else {
+                    let busy=packages_busy.clone();
+                    std::thread::spawn(move || {
+                        match installed_package_rows(&req.body) {
+                            Ok(body)=>{let _=respond(&mut stream,"200 OK","application/json",&body);}
+                            Err(error)=>{let _=respond(&mut stream,"400 Bad Request","text/plain",&error.to_string());}
+                        }
+                        busy.store(false,std::sync::atomic::Ordering::Release);
+                    });
+                }
+            }
             ("GET", "/api/users") => {
                 if users_busy.swap(true,std::sync::atomic::Ordering::AcqRel) {
                     let _=respond(&mut stream,"503 Service Unavailable","text/plain","使用者清單讀取中");
@@ -2245,6 +2424,8 @@ pub fn selection(args:&[String])->i32 {
     if args.len()==2&&args[0]=="--emit-selected"{return match selection_flow::emit_selected(Path::new(&args[1])){Ok(())=>0,Err(e)=>{ui_error("selection-emit", &e.to_string());65}};}
     if args.first().is_some_and(|v|v=="--project-local"){return match selection_flow::project(args){Ok(())=>0,Err(e)=>{ui_error("local-project", &e.to_string());65}};}
     if args.first().is_some_and(|v|v=="--sync"){return match selection_flow::sync(args){Ok(())=>0,Err(e)=>{ui_error("selection-sync", &e.to_string());65}};}
+    if args.len()==3 && args[0]=="--loose-coverage" {return match index_loose_restore_metadata(Path::new(&args[1]),Path::new(&args[2])){Ok(())=>0,Err(e)=>{terminal_eprintln!("RESTORE_METADATA: {e}");1}};}
+    if args.len()==5 && args[0]=="--covered-items" {return match covered_restore_items(args){Ok(())=>0,Err(e)=>{terminal_eprintln!("RESTORE_METADATA: {e}");1}};}
     if args.len()==2 && args[0]=="--has-icon-map" {return if icon_map_path(Path::new(&args[1])).ok().and_then(|p|fs::metadata(p).ok()).is_some_and(|m|m.is_file()&&m.len()>0){0}else{1};}
 
     if args.len()==3 && args[0]=="--copy-remote-delete-icon-map" {

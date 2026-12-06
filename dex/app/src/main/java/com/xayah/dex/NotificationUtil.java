@@ -109,7 +109,8 @@ public class NotificationUtil extends BaseUtil {
     }
 
     private static boolean isSupportedCommand(String cmd) {
-        return "help".equals(cmd) || "daemonunix".equals(cmd) || "version".equals(cmd) || "--version".equals(cmd) || "-v".equals(cmd);
+        return "help".equals(cmd) || "daemonunix".equals(cmd) || "scheduleNotify".equals(cmd)
+                || "version".equals(cmd) || "--version".equals(cmd) || "-v".equals(cmd);
     }
 
     private static void rejectUnknownCommand(String cmd) {
@@ -166,6 +167,20 @@ public class NotificationUtil extends BaseUtil {
         if ("daemonunix".equals(mCmd)) {
             cmdDaemonUnix();
             System.exit(0);
+        }
+        if ("scheduleNotify".equals(mCmd)) {
+            try {
+                int user = args.length > 1 ? Integer.parseInt(args[1]) : 0;
+                String msg = args.length > 2 ? args[2] : "";
+                if (msg.length() > 200) msg = msg.substring(0, 200);
+                Context ctx = HiddenApiHelper.getContext();
+                getService();
+                scheduleFallback(ctx, user, msg);
+                System.exit(0);
+            } catch (Throwable t) {
+                System.err.println("[schedule-notify] " + t.getClass().getName() + ": " + t.getMessage());
+                System.exit(1);
+            }
         }
 
         getService();
@@ -523,8 +538,13 @@ public class NotificationUtil extends BaseUtil {
 
     private static void sendNotifyEvent(Context ctx, int callingUid, NotifyEvent ev) throws Exception {
         if (callingUid == 0 && Build.VERSION.SDK_INT >= 35) {
-            sendHostNotification(ctx, ev);
-            return;
+            try {
+                sendHostNotification(ctx, ev);
+                return;
+            } catch (Throwable ignored) {
+                // Host app may be stopped or background-launch-restricted by ROM;
+                // fall back to root-owned direct notification via INotificationManager.
+            }
         }
         sendDaemonNotification(ctx, callingUid, ev);
     }
@@ -619,6 +639,10 @@ public class NotificationUtil extends BaseUtil {
         if (shellCaller) {
             sService.enqueueNotificationWithTag(SHELL_PACKAGE, SHELL_PACKAGE, ev.tag,
                     ev.id, n, UserHandleHidden.getUserId(callingUid));
+        } else if (getService() != null) {
+            String pkg = ctx.getPackageName();
+            getService().enqueueNotificationWithTag(pkg, pkg, ev.tag,
+                    ev.id, n, UserHandleHidden.getUserId(callingUid));
         } else {
             final NotificationManager notificationManager = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
             notificationManager.notify(ev.tag, ev.id, n);
@@ -643,6 +667,31 @@ public class NotificationUtil extends BaseUtil {
                         | android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP | android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP);
         return android.app.PendingIntent.getActivity(userContext, 2024, intent,
                 android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    // Root-owned silent notification for scheduled backup when host app is stopped/restricted.
+    static void scheduleFallback(Context ctx, int user, String message) throws Exception {
+        String pkg = ctx.getPackageName();
+        int uid = ctx.getPackageManager().getPackageUid(pkg, 0);
+        String channel = "speedbackup_schedule_silent";
+        String liveLanguage = hostNotificationLanguage();
+        ArrayList<NotificationChannel> channels = new ArrayList<>();
+        NotificationChannel ch = new NotificationChannel(channel,
+                notificationText("排程備份", liveLanguage), NotificationManager.IMPORTANCE_LOW);
+        ch.setSound(null, null);
+        ch.enableVibration(false);
+        channels.add(ch);
+        getService().createNotificationChannelsForPackage(pkg, uid, new ParceledListSlice<>(channels));
+        Context notifyCtx = new FakeContext(ctx, true, user, false);
+        Notification.Builder builder = new Notification.Builder(notifyCtx, channel)
+                .setContentTitle(notificationText("排程備份", liveLanguage))
+                .setContentText(notificationText(message, liveLanguage))
+                .setAutoCancel(true)
+                .setOnlyAlertOnce(true)
+                .setShowWhen(true)
+                .setWhen(System.currentTimeMillis());
+        applySpeedBackupNotificationIcon(builder);
+        getService().enqueueNotificationWithTag(pkg, pkg, "scheduled-backup", 1445, builder.build(), user);
     }
 
     // Root-owned fallback, independent of the host APK and its foreground service.
@@ -759,8 +808,14 @@ public class NotificationUtil extends BaseUtil {
         return value
                 .replace("SpeedBackup 工作仍在進行", "SpeedBackup 工作仍在进行")
                 .replace("我的進程鼠掉了，點此接回目前工作", "我的进程鼠掉了，点此接回当前工作")
+                .replace("SpeedBackup 進度", "SpeedBackup 进度")
+                .replace("SpeedBackup 結果", "SpeedBackup 结果")
+                .replace("SpeedBackup 錯誤", "SpeedBackup 错误")
                 .replace("SpeedBackup 結束提示", "SpeedBackup 结束提示")
-                .replace("SpeedBackup 執行中", "SpeedBackup 执行中");
+                .replace("SpeedBackup 執行中", "SpeedBackup 执行中")
+                .replace("排程備份", "定时备份")
+                .replace("已略過，條件未達成", "已跳过，条件未达成")
+                .replace("無法啟動，請檢查是否有工作正在執行", "无法启动，请检查是否有工作正在执行");
     }
 
     private static NotificationChannel makeChannel(String id, int importance) {

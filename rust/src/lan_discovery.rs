@@ -130,6 +130,30 @@ fn run_scan(parameters:&[String],mut emit:impl FnMut(Value)->io::Result<()>)->io
     run.cancel.store(true,Ordering::Release);
     result
 }
+fn lan_interfaces() -> io::Result<Vec<if_addrs::Interface>> {
+    Ok(if_addrs::get_if_addrs()?.into_iter().filter(|i|
+        super::super::remote_health::usable_lan(&i.name,i.is_oper_up(),i.is_loopback(),i.is_p2p)
+    ).collect())
+}
+fn same_link(i:&if_addrs::Interface,addr:&mdns_sd::ScopedIp)->bool {
+    match (&i.addr,addr) {
+        (if_addrs::IfAddr::V4(local),mdns_sd::ScopedIp::V4(remote)) =>
+            remote.interface_ids().iter().any(|id|Some(id.index)==i.index && id.name==i.name)
+            && (u32::from(local.ip)^u32::from(*remote.addr())) & u32::from(local.netmask)==0,
+        (if_addrs::IfAddr::V6(local),mdns_sd::ScopedIp::V6(remote)) =>
+            Some(remote.scope_id().index)==i.index && remote.scope_id().name==i.name
+            && (u128::from(local.ip)^u128::from(*remote.addr())) & u128::from(local.netmask)==0,
+        _=>false,
+    }
+}
+fn scoped_daemon(interfaces:&[if_addrs::Interface])->mdns_sd::Result<Daemon> {
+    let daemon=Daemon(ServiceDaemon::new()?);
+    daemon.0.disable_interface(mdns_sd::IfKind::All)?;
+    for name in interfaces.iter().map(|i|&i.name).collect::<std::collections::BTreeSet<_>>() {
+        daemon.0.enable_interface(mdns_sd::IfKind::Name(name.clone()))?;
+    }
+    Ok(daemon)
+}
 fn discover(run:&Arc<Run>,rx:mpsc::Receiver<Event>,smb:bool,mdns:bool,mut emit:impl FnMut(Value)->io::Result<()>)->io::Result<()> {
     let deadline=Instant::now()+Duration::from_secs(15);
     let mut results=BTreeMap::new();
@@ -141,7 +165,8 @@ fn discover(run:&Arc<Run>,rx:mpsc::Receiver<Event>,smb:bool,mdns:bool,mut emit:i
     let lease = if mdns { Some(multicast_guard::MulticastGuard::acquire()) } else { None };
     let lease_failed = lease.as_ref().is_some_and(|r| r.is_err());
     if lease_failed { eprintln!("Android multicast lease unavailable; discovery may be incomplete"); }
-    let daemon=if mdns {match ServiceDaemon::new(){Ok(d)=>Some(Daemon(d)),Err(e)=>{if !smb{return Err(io::Error::other(e));}None}}}else{None};
+    let interfaces=lan_interfaces()?;
+    let daemon=if mdns {match scoped_daemon(&interfaces){Ok(d)=>Some(d),Err(e)=>{if !smb{return Err(io::Error::other(e));}None}}}else{None};
     let mut partial=lease_failed||(mdns&&daemon.is_none());
     for kind in TYPES {
         if !smb && kind=="_smb._tcp.local." {continue;}
@@ -168,8 +193,9 @@ fn discover(run:&Arc<Run>,rx:mpsc::Receiver<Event>,smb:bool,mdns:bool,mut emit:i
                 }else{instance.chars().filter(|c|!c.is_control()).take(100).collect::<String>()};
                 let path=info.get_property_val_str("path").unwrap_or("/");
                 let rows=info.addresses.iter().take(16).filter_map(|address|{
+                    let interface=interfaces.iter().find(|i|same_link(i,address))?;
                     let ip=address.to_ip_addr();let url=endpoint_url(protocol,ip,info.port,path)?;
-                    Some(json!({"name":name,"type":if protocol=="smb"{"SMB"}else{"WebDAV"},"address":ip.to_string(),"url":url,"identity":if protocol=="smb" {String::new()} else {webdav_identity(protocol,&service,&info.host,info.get_property_val_str("product"),info.get_property_val_str("id"))}}))
+                    Some(json!({"interface":interface.name,"name":name,"type":if protocol=="smb"{"SMB"}else{"WebDAV"},"address":ip.to_string(),"url":url,"identity":if protocol=="smb" {String::new()} else {webdav_identity(protocol,&service,&info.host,info.get_property_val_str("product"),info.get_property_val_str("id"))}}))
                 }).collect();
                 results.insert(info.fullname,rows);
             }
@@ -208,9 +234,10 @@ fn webdav_probe(run:&Run,parameters:&[String],timeout:Duration,mut emit:impl FnM
             let exe=std::env::current_exe()?;
             let mut cmd=std::process::Command::new("/system/bin/app_process");
             cmd.current_dir("/");
+            cmd.env("SPEEDBACKUP_MDNS_INTERFACES",lan_interfaces()?.iter().map(|i|i.name.as_str()).collect::<Vec<_>>().join(","));
             cmd.env("CLASSPATH",exe.with_file_name("classes.dex"))
                 .args(["/system/bin","com.xayah.dex.WebDavDiscoveryUtil","scanWebDavStream"])
-                .args(parameters).args([if timeout.as_secs()>14{"30000"}else{"12000"},"96","0"]);
+                .args(parameters).args([if timeout.as_secs()>14{"30000"}else{"12000"},"96","1"]);
             let (_,output)=super::super::remote_probe::execute_stream(cmd,&scratch,None,Some(&run.cancel),timeout,|line|{
                 let fields=line.split('\t').collect::<Vec<_>>();
                 if fields.len()!=6{return Ok(());}

@@ -48,7 +48,8 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 internal data class ApkRelease(val build:Int,val notes:String,val url:String,val sizeBytes:Long=0L)
-private const val repo = "YAWAsau/backup_script"
+private const val repository = "YAWAsau/SpeedBackup"
+internal const val projectUrl = "https://github.com/$repository"
 private val apkName = Regex("""SpeedBackup-v([0-9]+)\.apk""", RegexOption.IGNORE_CASE)
 
 internal fun newerApk(release:JSONObject, installed:Int):ApkRelease? {
@@ -64,7 +65,7 @@ internal fun newerApk(release:JSONObject, installed:Int):ApkRelease? {
             ?: return@mapNotNull null
         val url = asset.optString("browser_download_url")
         val uri = Uri.parse(url)
-        val path = listOf("YAWAsau","backup_script","releases","download",tag,name)
+        val path = repository.split('/') + listOf("releases","download",tag,name)
         if(version <= installed || uri.scheme!="https" || uri.encodedAuthority!="github.com" || uri.pathSegments!=path || uri.query!=null || uri.fragment!=null) null
         else ApkRelease(version,release.optString("body").take(32768),url,asset.optLong("size",0L).coerceAtLeast(0L))
     }.maxByOrNull { it.build }
@@ -95,7 +96,7 @@ internal object ApkReleaseFeed {
         if(force || needsCheck()) {
             var request:HttpURLConnection?=null
             try {
-                val conn = URL("https://api.github.com/repos/$repo/releases/latest").openConnection() as HttpURLConnection
+                val conn = URL("https://api.github.com/repos/$repository/releases/latest").openConnection() as HttpURLConnection
                 request = conn
                 conn.connectTimeout=5000
                 conn.readTimeout=7000

@@ -210,6 +210,9 @@ class NativeChrome(activity:ComponentActivity,private val dispatch:Action) {
                             page.optJSONObject("speedtest")?.let { st ->
                                 NativeSpeedTestView(st,page,backdrop,resumed,pageDispatch)
                             }
+                            page.optJSONObject("schedule")?.let { sched ->
+                                NativeScheduleView(sched,page,backdrop,pageDispatch)
+                            }
                             page.optJSONObject("picker")?.let { picker ->
                                 val density=androidx.compose.ui.platform.LocalDensity.current
                                 val pickerCard=Color(page.optLong("cardColor",0xff242424L).toInt())
@@ -279,7 +282,7 @@ class NativeChrome(activity:ComponentActivity,private val dispatch:Action) {
         /** Called only on the bounded model worker. Invalid models are rejected before rendering. */
         @JvmStatic fun prepare(next:JSONObject,viewportWidth:Int,density:Float,logTextSize:Float,cache:NativeLogCache):Prepared {
             require(viewportWidth in 1..65536&&density.isFinite()&&density>0f&&logTextSize.isFinite()&&logTextSize>0f)
-            require(listOf("menu","screen","picker","speedtest").count{next.optJSONObject(it)!=null}==1)
+            require(listOf("menu","screen","picker","speedtest","schedule").count{next.optJSONObject(it)!=null}==1)
             require((next.optJSONArray("body")?.length()?:0)==0)
             validateNativeMenu(next.optJSONObject("menu"))
             validateNativeDocument(next.optJSONObject("screen"))
