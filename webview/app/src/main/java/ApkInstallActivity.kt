@@ -15,7 +15,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -135,10 +134,11 @@ class ApkInstallActivity : androidx.activity.ComponentActivity() {
                                 )
                             } else {
                                 Spacer(Modifier.height(4.dp))
-                                LinearProgressIndicator(
-                                    modifier = Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(999.dp)),
-                                    color = accent,
-                                    trackColor = ink.copy(alpha = 0.12f)
+                                NativeMiuixWaitingBar(
+                                    label = NativeLanguage.text(context, "正在安裝更新"),
+                                    animate = true,
+                                    accent = accent,
+                                    track = ink.copy(alpha = 0.12f)
                                 )
                             }
                         }

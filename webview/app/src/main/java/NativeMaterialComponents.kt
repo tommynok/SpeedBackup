@@ -37,11 +37,12 @@ import com.kyant.backdrop.catalog.components.GlassMaterial
 
 /** Backdrop effect only: shape and tint remain owned by Material. */
 @Composable internal fun materialSurface(color:Color,shape:androidx.compose.ui.graphics.Shape,backdrop:Backdrop?=LocalNativeBackdrop.current):NativeSurface {
-    val strength=GlassMaterial.LocalControls.current.blurStrength
+    val controls=GlassMaterial.LocalControls.current
     if(backdrop==null||!GlassMaterial.LocalBlurEnabled.current||android.os.Build.VERSION.SDK_INT<31)return NativeSurface(Modifier,color,false)
     if(LocalNativeSurfaceBacked.current)return NativeSurface(Modifier,Color.Transparent,true)
     return NativeSurface(Modifier.drawBackdrop(backdrop=backdrop,shape={shape},highlight=null,shadow=null,
-        effects={blur((36f*strength/100f).dp.toPx())},onDrawSurface={drawRect(color.copy(alpha=color.alpha*.68f))}),Color.Transparent,true)
+        effects={val radiusDp=GlassMaterial.surfaceBlurDp(controls.blurStrength);if(radiusDp>0f)blur(radiusDp.dp.toPx())},
+        onDrawSurface={controls.blurStrength;drawRect(color.copy(alpha=color.alpha*.68f))}),Color.Transparent,true)
 }
 
 @Composable internal fun materialScaled(style:TextStyle):TextStyle=style.copy(

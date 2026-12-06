@@ -2783,6 +2783,37 @@ fn appearance_request(stream: &mut UiStream, req: &Request) -> bool {
         }
         return true;
     }
+    if req.path=="/api/live-updates-permission" {
+        if req.method!="POST" {
+            let _=respond(stream,"405 Method Not Allowed","text/plain","POST required");
+            return true;
+        }
+        if !req.body.is_empty() {
+            let _=respond(stream,"400 Bad Request","text/plain","empty body required");
+            return true;
+        }
+        let result=(||->io::Result<()> {
+            let dex=std::env::current_exe()?.parent().ok_or_else(||err("dex parent"))?.join("classes.dex");
+            let (status,text)=bounded_output(
+                Command::new("/system/bin/app_process").current_dir("/")
+                    .env("CLASSPATH",dex)
+                    .args(["/system/bin","com.xayah.dex.AppListReturn","--grant-promoted"]),
+                10
+            )?;
+            if !status.success() || text!="PROMOTED_OK" {
+                return Err(err("promoted notification permission was not confirmed"));
+            }
+            Ok(())
+        })();
+        match result {
+            Ok(())=>{let _=respond(stream,"200 OK","text/plain","PROMOTED_OK");}
+            Err(e)=>{
+                ui_error("live-updates-permission",&e.to_string());
+                let _=respond(stream,"500 Internal Server Error","text/plain","promoted permission unavailable");
+            }
+        }
+        return true;
+    }
     if matches!(req.path.as_str(),"/api/diagnostic-files"|"/api/diagnostic-view"|"/api/diagnostic-export"|"/api/diagnostic-sources") {
         let mut response_started=false;
         let result=(||->io::Result<()> {

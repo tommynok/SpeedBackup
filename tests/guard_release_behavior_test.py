@@ -21,7 +21,10 @@ class ProcessObserverUtil {
 }
 class CgroupFreezeUtil {
  static int corrections; static boolean stopOk; static boolean restoreScope = true;
- static boolean isRestoreAppScope(int t,int u,String p) { return restoreScope; }
+ static class FreezeSession { String owner=restoreScope?"restore_app_scope":"backup_app_scope"; }
+ static FreezeSession releaseScope(int t,int u,String p){return new FreezeSession();}
+ static boolean onlyPreservedFreezes(FreezeSession scope,String w){return false;}
+ static String correctiveThawPackage(FreezeSession scope,String w,int t,boolean checkOnly){return "";}
  static String refreshPrimaryAppScopePackageFreeze(int u,String p,String r,int t) { return ""; }
  static String stop(int t,int u,String p) { return new OperationResult("cgroup-stop",stopOk).token(t).restoration(stopOk,stopOk).appendTo(""); }
  static String correctiveThawPackage(int u,String p,int t) { corrections++; return "THAW_UID\n"; }

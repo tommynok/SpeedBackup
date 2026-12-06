@@ -878,6 +878,11 @@ internal class NativeMenuPage(private val session:NativeSession):NativePage {
         nodes+=controls.select("task-overlay","任務懸浮藥丸",if(session.taskOverlayEnabled())"on" else "off",listOf("on" to "開啟","off" to "關閉")){
             session.setTaskOverlay(it=="on")
         }.put("iconKey","backup").put("description","備份或恢復切到背景時，以靈動藥丸懸浮顯示即時進度與速率。")
+        if(session.liveUpdatesSupported()){
+            nodes+=controls.select("live-updates","系統即時進度 (Live Updates)",if(session.liveUpdatesEnabled())"on" else "off",listOf("on" to "開啟","off" to "關閉")){
+                session.setLiveUpdates(it=="on")
+            }.put("iconKey","backup").put("description","Android 16+ 原生狀態列與鎖屏即時進度膠囊，無需懸浮窗權限。")
+        }
         nodes+=controls.node("monitor-transparency","range","懸浮監控卡片背景透明度"){kind,value,_->
             if(kind=="value")session.setProcessMonitorTransparency(value.toInt())
         }.put("iconKey","processor").put("key","monitor-transparency")
@@ -937,7 +942,7 @@ internal class NativeMenuPage(private val session:NativeSession):NativePage {
             return when {
                 key=="style"->"style"
                 key=="language"->"language"
-                key=="processor" || node.optString("id")==controls.id("task-overlay") -> "monitor"
+                key=="processor" || node.optString("id")==controls.id("task-overlay") || node.optString("id")==controls.id("live-updates") -> "monitor"
                 key in setOf("about","logs")->"about"
                 key=="log-export"->"backup"
                 node.optString("id") in choices.filter{it.optBoolean("setting")}.map{controls.id("choice:${it.getString("id")}")}->"backup"

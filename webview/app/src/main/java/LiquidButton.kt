@@ -85,6 +85,7 @@ fun LiquidButton(
                     effects={with(adaptive){material(glassControls.adaptive,blurEnabled,glassControls.blurStrength)};lens(GlassMaterial.LensDp.dp.toPx(),GlassMaterial.LensDp.dp.toPx()*glassControls.refraction/100f)},
                     onDrawBackdrop={draw->draw();if(glassControls.adaptive&&samplingActive){with(adaptive){capture(glassControls.sampleTick,draw)}}},
                     onDrawSurface={
+                        glassControls.blurStrength;glassControls.refraction
                         if(isLightTheme&&enabled)drawRect(Color.White.copy(alpha=.36f))
                         drawRect((if(surfaceColor.isSpecified)surfaceColor else GlassMaterial.surface(isLightTheme)).copy(alpha=glassControls.opacity))
                         if(tint.isSpecified)drawRect(tint,blendMode=BlendMode.Hue)

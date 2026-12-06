@@ -14,7 +14,6 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -200,22 +199,13 @@ internal class UpdateDownload(private val context:Context, val release:ApkReleas
             Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 if(transfer.total>0){
                     val fraction=(transfer.downloaded.toDouble()/transfer.total).coerceIn(0.0,1.0).toFloat()
-                    LinearProgressIndicator(
-                        progress={fraction},
-                        modifier=Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(999.dp)),
-                        color=accent,
-                        trackColor=track
-                    )
+                    NativeMiuixProgress(label("下載進度"),{fraction},accent,track)
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
                         BasicText("${(fraction*100).toInt()}%",style=nativeTextStyle(color=foreground,fontSize=13.sp,fontWeight=FontWeight.SemiBold,scale=uiScale))
                         BasicText("$bytes / ${Formatter.formatShortFileSize(context,transfer.total)}",style=nativeTextStyle(color=muted,fontSize=13.sp,scale=uiScale))
                     }
                 }else{
-                    LinearProgressIndicator(
-                        modifier=Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(999.dp)),
-                        color=accent,
-                        trackColor=track
-                    )
+                    NativeMiuixWaitingBar(label("正在下載…"),true,accent,track)
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
                         BasicText(label("正在下載…"),style=nativeTextStyle(color=foreground,fontSize=13.sp,scale=uiScale))
                         BasicText(bytes,style=nativeTextStyle(color=muted,fontSize=13.sp,scale=uiScale))
@@ -351,11 +341,7 @@ internal class UpdateDownload(private val context:Context, val release:ApkReleas
         }
         else->{
             Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(10.dp)) {
-                LinearProgressIndicator(
-                    modifier=Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(999.dp)),
-                    color=accent,
-                    trackColor=foreground.copy(alpha=0.12f)
-                )
+                NativeMiuixWaitingBar(label("正在檢查更新"),true,accent,foreground.copy(alpha=0.12f))
                 UpdateActionButton(
                     label=label("稍後再說"),
                     style=style,

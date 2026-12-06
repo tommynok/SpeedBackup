@@ -12,6 +12,7 @@ import com.kyant.backdrop.shadow.Shadow
 import com.kyant.backdrop.shadow.InnerShadow
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.runtime.*
+import kotlin.math.pow
 
 /** Shared optical surface for page buttons, action buttons and navigation. */
 object GlassMaterial {
@@ -35,6 +36,14 @@ object GlassMaterial {
     val LocalBlurEnabled=staticCompositionLocalOf { true }
     const val BlurDp=8f
     const val LensDp=24f
+    fun glassBlurDp(strength:Float,baseDp:Float=BlurDp*3f):Float {
+        val s=(strength/100f).coerceIn(0f,1f)
+        return if(s<=0f)0f else baseDp*s.toDouble().pow(1.4).toFloat()
+    }
+    fun surfaceBlurDp(strength:Float):Float {
+        val s=(strength/100f).coerceIn(0f,1f)
+        return if(s<=0f)0f else 32f*s.toDouble().pow(1.5).toFloat()
+    }
     // A continuous rim has no directional zero crossings at diagonal corners.
     // Plain uses the existing outline pass without an extra shader or layer.
     val Rim=Highlight.Default.copy(style=HighlightStyle.Plain)

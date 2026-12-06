@@ -492,6 +492,18 @@ private fun supplementalMiuixIcon(name:String):ImageVector = supplementalIcons.g
 @Composable internal fun NativeSettingIcon(tint:Color?=null,enabled:Boolean=true,badgeSize:Dp=36.dp,iconSize:Dp=20.dp){
     val material=LocalNativeMaterial.current
     val key=LocalNativeSettingIcon.current
+    if (key == "smb_url" || key == "webdav_url") {
+        // Full-color protocol VectorDrawables preserve their native gradients and only honor alpha.
+        val alpha=if(enabled)1f else .4f
+        val effectiveAlpha=(if(tint!=null&&tint!=Color.Unspecified&&tint.alpha<.99f)tint.alpha else 1f)*alpha
+        val resId=if(key=="smb_url") R.drawable.ic_protocol_smb else R.drawable.ic_protocol_webdav
+        androidx.compose.foundation.Image(
+            painter=androidx.compose.ui.res.painterResource(resId),
+            contentDescription=null,
+            modifier=Modifier.size(badgeSize).graphicsLayer{ this.alpha = effectiveAlpha }
+        )
+        return
+    }
     if (key.startsWith("package:")) {
         val identity=key.removePrefix("package:")
         val user=identity.substringBefore(':').toIntOrNull() ?: -1

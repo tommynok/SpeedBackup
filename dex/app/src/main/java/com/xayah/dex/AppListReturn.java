@@ -193,8 +193,55 @@ public final class AppListReturn {
         System.out.print("OVERLAY_OK");
         System.out.flush();
     }
+    private static boolean tryGrantPromoted(PackageInfo info, int user) {
+        if (Build.VERSION.SDK_INT < 36 || info == null || info.applicationInfo == null) return false;
+        try {
+            if (info.requestedPermissions == null ||
+                    !java.util.Arrays.asList(info.requestedPermissions).contains("android.permission.POST_PROMOTED_NOTIFICATIONS")) {
+                return false;
+            }
+            if (info.applicationInfo.uid < 0 || info.applicationInfo.uid / 100000 != user ||
+                    !PACKAGE.equals(info.applicationInfo.packageName)) {
+                return false;
+            }
+            Object nm = HiddenApiServices.interfaceService("notification", "android.app.INotificationManager$Stub");
+            try {
+                call(nm, "setCanBePromoted", PACKAGE, info.applicationInfo.uid, true, true);
+            } catch (NoSuchMethodException e) {
+                call(nm, "setCanBePromoted", PACKAGE, info.applicationInfo.uid, true);
+            }
+            Object ok;
+            try {
+                ok = call(nm, "canBePromoted", PACKAGE);
+            } catch (NoSuchMethodException e) {
+                ok = call(nm, "canBePromoted", PACKAGE, info.applicationInfo.uid);
+            }
+            return Boolean.TRUE.equals(ok);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+    private static void grantPromoted() throws Exception {
+        if (android.system.Os.getuid() != 0) throw new SecurityException("promoted requires root");
+        if (Build.VERSION.SDK_INT < 36) throw new IllegalStateException("requires Android 16+");
+        int user = number(call(HiddenApiServices.activity(), "getCurrentUser"), "id", -1);
+        if (user != GuardLifecycle.hostUser()) throw new IllegalStateException("SpeedBackup host user is not foreground");
+        PackageInfo info = installed(user);
+        if (!verify(info)) throw new SecurityException("installed host verification failed");
+        if (number(call(HiddenApiServices.activity(), "getCurrentUser"), "id", -1) != user)
+            throw new SecurityException("current user changed");
+        if (!tryGrantPromoted(info, user)) throw new SecurityException("promoted notification grant failed");
+        System.out.print("PROMOTED_OK");
+        System.out.flush();
+    }
     private static void prepareHostAccess(int user) throws IOException {
         if(user<0)throw new IOException("host user");
+        if (Build.VERSION.SDK_INT >= 36) {
+            try {
+                PackageInfo info = installed(user);
+                if (verify(info)) tryGrantPromoted(info, user);
+            } catch (Throwable ignored) {}
+        }
         // Identity was verified above. Native owns the bounded permission policy.
         System.out.println("HOST_ACCESS\t"+user+"\t"+Build.VERSION.SDK_INT);
         System.out.flush();
@@ -634,6 +681,10 @@ public final class AppListReturn {
             if(args.length>0&&args[0].equals("--grant-overlay")){
                 if(args.length!=1)throw new IllegalArgumentException("overlay arguments");
                 grantOverlay();System.exit(0);return;
+            }
+            if(args.length>0&&args[0].equals("--grant-promoted")){
+                if(args.length!=1)throw new IllegalArgumentException("promoted arguments");
+                grantPromoted();System.exit(0);return;
             }
             if(args.length==1&&args[0].equals("--socket-metadata")){System.out.println(socketMetadata());System.out.flush();return;}
             Object atm=activity();

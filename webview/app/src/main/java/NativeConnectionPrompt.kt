@@ -101,13 +101,24 @@ internal class NativeConnectionPrompt(private val session:NativeSession,private 
             val matches=discovery.matchedEndpoints()
             if(!discovery.running && matches.isEmpty()){
                 nodes+=c.node("connection:empty","text",if(discovery.failed)discovery.message else "沒有找到服務，請確認手機與伺服器連到同一個區域網路。")
-                nodes+=c.button("connection:retry","重新搜尋"){scan?.close();scan=null;offered=false;requested=true;start();session.emit()}
             }
-            matches.forEach{item->nodes+=c.button("connection:choose:${item.url}","[${item.type}] ${item.title}\n${item.url}"){
-                c.forgetPrefix("connection:user");c.forgetPrefix("connection:password")
-                selected=item;user="";password="";message="請輸入登入帳密；匿名服務可留空驗證。"
-                loadRevision()
-            }.put("literalLabel",true).put("navigation",true)}
+            if(matches.isNotEmpty()){
+                val rows=matches.mapIndexed{index,item->
+                    c.group("connection:row:${item.url}","setting",listOf(
+                        c.button("connection:choose:${item.url}","選擇此設備"){
+                            c.forgetPrefix("connection:user");c.forgetPrefix("connection:password")
+                            selected=item;user="";password="";message="請輸入登入帳密；匿名服務可留空驗證。"
+                            loadRevision()
+                        }.put("navigation",true)
+                    ),item.title)
+                        .put("iconKey",NativeDiscovery.iconKey(item.type))
+                        .put("detail",item.url)
+                        .put("translateDetail",false)
+                        .put("first",index==0)
+                        .put("last",index==matches.lastIndex)
+                }
+                nodes+=c.group("connection:results","settings-section",rows)
+            }
         }else{
             nodes+=c.node("connection:url","text",endpoint.url).put("translate",false)
             nodes+=c.node("connection:message",if(busy||revisionLoading)"loading" else "text",if(discovery.resolving||message.isEmpty()||discovery.endpoints.none{it.url==endpoint.url})discovery.message else message)
@@ -120,7 +131,10 @@ internal class NativeConnectionPrompt(private val session:NativeSession,private 
                 discovery.endpoints.forEach{share->nodes+=c.button("connection:share:${share.url}","${share.title}\n${share.url}"){selected=share;verify()}.put("literalLabel",true).put("navigation",true)}
             }
         }
-        val actionButtons=if(endpoint==null) listOf(c.button("connection:cancel","取消",saving){back()})
+        val actionButtons=if(endpoint==null) listOf(
+            c.button("connection:retry","重新搜尋",saving||discovery.running){scan?.close();scan=null;offered=false;requested=true;start();session.emit()},
+            c.button("connection:cancel","取消",saving){back()}
+        )
         else listOf(
             c.button("connection:back-list","返回列表",busy){clearRevision();selected=null;password="";message="";session.emit()},
             c.button("connection:verify","驗證並儲存",busy||revision.isEmpty()){verify()}.put("materialPrimary",true)

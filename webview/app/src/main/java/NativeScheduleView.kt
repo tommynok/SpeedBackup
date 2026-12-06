@@ -123,6 +123,14 @@ internal fun NativeScheduleView(
     var minBattery by remember(rev) { mutableIntStateOf(serverMin) }
     var deferActive by remember(rev) { mutableStateOf(serverDeferActive) }
     var showClockDialog by remember { mutableStateOf(false) }
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    fun tickHaptic() { haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.VirtualKey) }
+    val hasUnsavedChanges = unsavedList ||
+        enabled != serverEnabled ||
+        time != serverTime ||
+        chargeOnly != serverCharge ||
+        minBattery != serverMin ||
+        deferActive != serverDeferActive
 
     fun formPayload(): String = JSONObject()
         .put("enabled", enabled)
@@ -248,45 +256,53 @@ internal fun NativeScheduleView(
                 }
             }
 
-            if (errorMsg.isNotBlank()) {
-                item("error-banner") {
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(errColor.copy(alpha = 0.14f))
-                            .padding(horizontal = 14.dp, vertical = 10.dp)
-                    ) {
-                        BasicText(errorMsg, style = ts(13, true).copy(color = errColor))
-                    }
-                }
-            } else if (statusMsg.isNotBlank()) {
-                item("status-banner-msg") {
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(greenColor.copy(alpha = 0.13f))
-                            .padding(horizontal = 14.dp, vertical = 10.dp)
-                    ) {
-                        BasicText(statusMsg, style = ts(13, true).copy(color = greenColor))
-                    }
-                }
-            } else if (unsavedList) {
-                item("unsaved-list-banner") {
-                    val actionName = if (enabled) t("儲存排程") else t("儲存並停用")
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(amberColor.copy(alpha = 0.15f))
-                            .border(1.dp, amberColor.copy(alpha = 0.32f), RoundedCornerShape(14.dp))
-                            .padding(horizontal = 14.dp, vertical = 10.dp)
-                    ) {
-                        BasicText(
-                            "${t("備份清單已變更，請點擊下方")}「$actionName」${t("以套用變更")}",
-                            style = ts(13, true).copy(color = amberColor),
-                        )
+            item("schedule-feedback-banner") {
+                val showBanner = errorMsg.isNotBlank() || statusMsg.isNotBlank() || hasUnsavedChanges
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showBanner,
+                    enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.expandVertically(),
+                    exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.shrinkVertically(),
+                ) {
+                    when {
+                        errorMsg.isNotBlank() -> {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(errColor.copy(alpha = 0.14f))
+                                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                            ) {
+                                BasicText(errorMsg, style = ts(13, true).copy(color = errColor))
+                            }
+                        }
+                        statusMsg.isNotBlank() && !hasUnsavedChanges -> {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(greenColor.copy(alpha = 0.13f))
+                                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                            ) {
+                                BasicText(statusMsg, style = ts(13, true).copy(color = greenColor))
+                            }
+                        }
+                        hasUnsavedChanges -> {
+                            val actionName = if (enabled) t("儲存排程") else t("儲存並停用")
+                            val prefix = if (unsavedList) t("備份清單已變更，請點擊下方") else t("排程設定已變更，請點擊下方")
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(amberColor.copy(alpha = 0.15f))
+                                    .border(1.dp, amberColor.copy(alpha = 0.32f), RoundedCornerShape(14.dp))
+                                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                            ) {
+                                BasicText(
+                                    "$prefix「$actionName」${t("以套用變更")}",
+                                    style = ts(13, true).copy(color = amberColor),
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -332,12 +348,19 @@ internal fun NativeScheduleView(
                                         .weight(1f)
                                         .clip(RoundedCornerShape(999.dp))
                                         .background(if (selected) primaryColor.copy(alpha = 0.18f) else fieldColor)
-                                        .border(
-                                            width = if (selected) 1.dp else 0.dp,
-                                            color = if (selected) primaryColor.copy(alpha = 0.45f) else Color.Transparent,
-                                            shape = RoundedCornerShape(999.dp),
+                                        .then(
+                                            if (selected) Modifier.border(
+                                                width = 1.dp,
+                                                color = primaryColor.copy(alpha = 0.45f),
+                                                shape = RoundedCornerShape(999.dp),
+                                            ) else Modifier
                                         )
-                                        .clickable(enabled = enabled && !saving, role = Role.Button) { time = preset }
+                                        .clickable(enabled = enabled && !saving, role = Role.Button) {
+                                            if (time != preset) {
+                                                tickHaptic()
+                                                time = preset
+                                            }
+                                        }
                                         .padding(vertical = 7.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
@@ -399,7 +422,13 @@ internal fun NativeScheduleView(
                             }
                             Slider(
                                 value = minBattery.coerceIn(0, 95).toFloat(),
-                                onValueChange = { minBattery = (it / 5f).roundToInt().coerceIn(0, 19) * 5 },
+                                onValueChange = {
+                                    val next = (it / 5f).roundToInt().coerceIn(0, 19) * 5
+                                    if (next != minBattery) {
+                                        tickHaptic()
+                                        minBattery = next
+                                    }
+                                },
                                 valueRange = 0f..95f,
                                 enabled = enabled && !saving,
                                 colors = SliderDefaults.colors(
@@ -526,6 +555,7 @@ internal fun NativeScheduleView(
                 centered = true,
                 primary = true,
             ) {
+                tickHaptic()
                 dispatch.invoke("schedule:save:${formPayload()}", epoch)
             }
         }

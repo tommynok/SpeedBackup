@@ -51,6 +51,7 @@ class LauncherActivity : ComponentActivity() {
     private var startupContentInstalled = false
     private var startupMessage by mutableStateOf("")
     private var recoveryConfirmation by mutableStateOf<String?>(null)
+    private var splashIconBounds by mutableStateOf<SplashIconBounds?>(null)
     private var warmTask: MainActivity.WarmTask? = null
     private var warmAuthorized = false
     private var movingTask = false
@@ -161,6 +162,36 @@ class LauncherActivity : ComponentActivity() {
                 window.insetsController?.setSystemBarsAppearance(if (dark) 0 else mask, mask)
             }
         }
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            splashScreen.setOnExitAnimationListener { splashView ->
+                splashView.iconView?.let { iv ->
+                    if (iv.width > 0 && iv.height > 0) {
+                        val loc = IntArray(2)
+                        iv.getLocationInWindow(loc)
+                        splashIconBounds = SplashIconBounds(loc[0], loc[1], iv.width, iv.height)
+                    }
+                }
+                val animScale = android.provider.Settings.Global.getFloat(
+                    contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f
+                )
+                if (animScale == 0f || isFinishing || isDestroyed) {
+                    runCatching { splashView.remove() }
+                    return@setOnExitAnimationListener
+                }
+                splashView.post {
+                    if (isFinishing || isDestroyed) {
+                        runCatching { splashView.remove() }
+                        return@post
+                    }
+                    splashView.animate()
+                        .alpha(0f)
+                        .setDuration(240L)
+                        .setInterpolator(android.view.animation.DecelerateInterpolator())
+                        .withEndAction { runCatching { splashView.remove() } }
+                        .start()
+                }
+            }
+        }
         decor.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
             override fun onPreDraw(): Boolean {
                 if (!showContent) return false
@@ -169,7 +200,8 @@ class LauncherActivity : ComponentActivity() {
             }
         })
         openDesktopEntry()
-        decor.postDelayed(startupHint, 2000)
+        // Wait for the 780ms SplashScreen AVD animation to finish before showing the seamless transition.
+        decor.postDelayed(startupHint, 900)
     }
 
     override fun onResume() { super.onResume(); launcherResumed = true; continueDesktopEntry() }
@@ -195,7 +227,7 @@ class LauncherActivity : ComponentActivity() {
             setContentView(ComposeView(this).apply {
                 setContent {
                     StartupPage(startupMessage, checking, diagnosticFile != null,
-                        recoveryConfirmation != null, ::launchBackend, ::prepareRecovery, ::shareDiagnostic,
+                        recoveryConfirmation != null, splashIconBounds, ::launchBackend, ::prepareRecovery, ::shareDiagnostic,
                         { recoveryConfirmation = null }, {
                             val token = recoveryConfirmation
                             recoveryConfirmation = null

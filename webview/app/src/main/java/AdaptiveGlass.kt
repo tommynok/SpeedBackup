@@ -60,12 +60,13 @@ internal class AdaptiveGlass(val layer:GraphicsLayer,val luminance:Animatable<Fl
         recordedTick=tick
     }
     fun BackdropEffectScope.material(enabled:Boolean,blurEnabled:Boolean,blurStrength:Float){
-        if(!enabled){vibrancy();if(blurEnabled)blur((GlassMaterial.BlurDp*3f*blurStrength/100f).dp.toPx());return}
+        if(!enabled){vibrancy();val radiusDp=if(blurEnabled)GlassMaterial.glassBlurDp(blurStrength) else 0f;if(radiusDp>0f)blur(radiusDp.dp.toPx());return}
         if(isRuntimeShaderSupported()){
             val shader=obtainRuntimeShader("SpatialAdaptiveGlass",SpatialMaterialShader)
             shader.setFloatUniform("radius",10.dp.toPx())
             effect(android.graphics.RenderEffect.createRuntimeShaderEffect(shader.asAndroidRuntimeShader(),"content").asComposeRenderEffect())
-            if(blurEnabled)blur((GlassMaterial.BlurDp*3f*blurStrength/100f).dp.toPx())
+            val radiusDp=if(blurEnabled)GlassMaterial.glassBlurDp(blurStrength) else 0f
+            if(radiusDp>0f)blur(radiusDp.dp.toPx())
             return
         }
         val v=luminance.value*2f-1f
@@ -76,7 +77,8 @@ internal class AdaptiveGlass(val layer:GraphicsLayer,val luminance:Animatable<Fl
         // zero as the sampled background approaches white. No foreground-based clamp.
         val brightness=if(l>0f).1f*(1f-l) else .1f+.3f*l
         colorControls(brightness=brightness,contrast=1f,saturation=1.5f)
-        if(blurEnabled)blur(((if(l>0f)8f+8f*l else 8f+6f*l)*3f*blurStrength/100f).dp.toPx())
+        val radiusDp=if(blurEnabled)GlassMaterial.glassBlurDp(blurStrength,(if(l>0f)8f+8f*l else 8f+6f*l)*3f) else 0f
+        if(radiusDp>0f)blur(radiusDp.dp.toPx())
     }
 }
 

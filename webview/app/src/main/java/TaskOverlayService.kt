@@ -40,7 +40,8 @@ internal data class TaskOverlaySnapshot(
     val doneSizeText: String = "—",
     val etaText: String = "—",
     val isDone: Boolean = false,
-    val isError: Boolean = false
+    val isError: Boolean = false,
+    val isTerminal: Boolean = false
 )
 
 internal object TaskOverlayState {
@@ -91,6 +92,7 @@ internal object TaskOverlayState {
             snapshot = next
             appInForeground = foreground
         }
+        LiveUpdateNotifier.update(app, next)
         reconcile(app)
     }
 
@@ -107,6 +109,7 @@ internal object TaskOverlayState {
         synchronized(lock) {
             snapshot = TaskOverlaySnapshot(active = false)
         }
+        LiveUpdateNotifier.cancel(app, preserveTerminal = true)
         reconcile(app)
     }
 

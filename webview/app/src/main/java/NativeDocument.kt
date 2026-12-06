@@ -1383,10 +1383,14 @@ private val transferPercentage=Regex("^(.*?)([0-9]+(?:\\.[0-9]+)?%)$")
                         BasicText("$displayPct%",style=surface.text(15,true).copy(fontFeatureSettings="tnum"),maxLines=1)
                     }
                 }
-                // Overall job progress bar (thin 4dp bar)
-                Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(999.dp)).background(surface.text.copy(alpha=.10f))){
-                    if(overallFraction>0f){
-                        Box(Modifier.fillMaxWidth(overallFraction.coerceAtLeast(.03f)).fillMaxHeight().clip(RoundedCornerShape(999.dp)).background(phaseColor))
+                // Overall job progress bar (Material 3 Expressive 120fps wavy bar; Miuix clean 4dp bar)
+                if(LocalNativeMaterial.current){
+                    NativeMiuixProgress(NativeLanguage.text(context,"整體進度"),{overallFraction},phaseColor,surface.text.copy(alpha=.12f))
+                }else{
+                    Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(999.dp)).background(surface.text.copy(alpha=.10f))){
+                        if(overallFraction>0f){
+                            Box(Modifier.fillMaxWidth(overallFraction.coerceAtLeast(.03f)).fillMaxHeight().clip(RoundedCornerShape(999.dp)).background(phaseColor))
+                        }
                     }
                 }
                 if(workers.isNotEmpty()) {
@@ -1430,9 +1434,11 @@ private val transferPercentage=Regex("^(.*?)([0-9]+(?:\\.[0-9]+)?%)$")
                             BasicText(phasePctBadge,style=surface.text(13,true).copy(color=phaseColor,fontFeatureSettings="tnum"),maxLines=1)
                         }
                     }
-                    // Row 3: Live current tar/phase 3-stop gradient progress bar (or waiting bar when indeterminate)
+                    // Row 3: Live current tar/phase progress bar (Material 3 120fps wavy bar; Miuix 3-stop gradient bar)
                     if(phaseIndeterminate){
                         NativeMiuixWaitingBar(cleanPhase,animate,phaseColor,surface.text.copy(alpha=.12f))
+                    }else if(LocalNativeMaterial.current){
+                        NativeMiuixProgress(cleanPhase,{phaseFraction},phaseColor,surface.text.copy(alpha=.12f))
                     }else{
                         Box(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(999.dp)).background(surface.text.copy(alpha=.10f))){
                             if(phaseFraction>0f){

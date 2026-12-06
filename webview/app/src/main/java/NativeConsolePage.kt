@@ -150,6 +150,8 @@ internal class NativeConsolePage(private val session:NativeSession):NativePage{
         val running=state==OverlayJobState.RUNNING
         val success=state==OverlayJobState.SUCCESS
         val error=state==OverlayJobState.FAILED || state==OverlayJobState.PARTIAL
+        val isTerminal=state==OverlayJobState.SUCCESS || state==OverlayJobState.PARTIAL ||
+            state==OverlayJobState.CANCELLED || state==OverlayJobState.FAILED || state==OverlayJobState.ENDED
         val resolvedPct=backendPct ?: overall
         val pct=if(success)100 else (resolvedPct ?: 0).coerceIn(0,99)
         val mode=state.label.ifEmpty { jobTitle.ifBlank { "任務執行中" } }
@@ -179,7 +181,8 @@ internal class NativeConsolePage(private val session:NativeSession):NativePage{
             doneSizeText=overlaySize.ifEmpty{"—"},
             etaText=when { success->"00:00"; !ended && pending.isEmpty()->archiveEta(); else->"—" },
             isDone=success,
-            isError=error
+            isError=error,
+            isTerminal=isTerminal
         ),visible)
     }
     private var cursor=0L

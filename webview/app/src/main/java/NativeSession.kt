@@ -33,6 +33,24 @@ internal class NativeSession(private val context:Context,address:String,private 
         emit()
     }
     val appContext:Context get()=monitorContext
+    fun liveUpdatesSupported():Boolean=LiveUpdateNotifier.isSupported()
+    fun liveUpdatesEnabled():Boolean=LiveUpdateNotifier.enabled(monitorContext)
+    fun setLiveUpdates(enabled:Boolean){
+        if(closing.get())return
+        LiveUpdateNotifier.setEnabled(monitorContext,enabled)
+        if(enabled&&!LiveUpdateNotifier.canPostPromoted(monitorContext)){
+            val granted=runCatching{api.post("live-updates-permission","").trim()=="PROMOTED_OK"}.getOrDefault(false)
+            if(granted&&LiveUpdateNotifier.canPostPromoted(monitorContext)){
+                monitorMessage=""
+            }else{
+                val opened=LiveUpdateNotifier.openPromotionSettings(monitorContext)
+                monitorMessage=if(opened)"已開啟系統即時進度頁，請允許 SpeedBackup 顯示即時動態更新" else "請在系統通知設定中允許 SpeedBackup 顯示即時動態更新"
+            }
+        }else{
+            monitorMessage=""
+        }
+        emit()
+    }
     fun taskOverlayEnabled():Boolean=TaskOverlayState.enabled(monitorContext)
     fun setTaskOverlay(enabled:Boolean){
         if(closing.get())return

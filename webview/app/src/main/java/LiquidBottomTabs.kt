@@ -100,6 +100,13 @@ fun LiquidBottomTabs(
         val externalIndex=selectedTabIndex()
         val latestExternal by rememberUpdatedState(externalIndex)
         val selectLatest by rememberUpdatedState(onTabSelected)
+        val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+        val latestHaptic by rememberUpdatedState(haptic)
+        LaunchedEffect(Unit) {
+            snapshotFlow { latestExternal }.drop(1).collectLatest {
+                latestHaptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.VirtualKey)
+            }
+        }
         val dampedDragAnimation = remember(animationScope,tabWidth,selectableTabs,isLtr) {
             DampedDragAnimation(
                 animationScope = animationScope,
@@ -187,7 +194,7 @@ fun LiquidBottomTabs(
                         scaleY = scale
                     },
                     onDrawBackdrop={draw->draw();if(glassControls.adaptive&&samplingActive){with(adaptive){capture(glassControls.sampleTick,draw)}}},
-                    onDrawSurface = { drawRect(containerColor) }
+                    onDrawSurface = { glassControls.blurStrength; glassControls.refraction; drawRect(containerColor) }
                 )
                 .then(interactiveHighlight.modifier)
                 .height(LiquidBottomTabsHeight)
@@ -227,7 +234,7 @@ fun LiquidBottomTabs(
                             val progress = dampedDragAnimation.pressProgress
                             GlassMaterial.capsuleHighlight(progress)
                         },
-                        onDrawSurface = { drawRect(containerColor) }
+                        onDrawSurface = { glassControls.blurStrength; glassControls.refraction; drawRect(containerColor) }
                     )
                     .then(interactiveHighlight.modifier)
                     .height(indicatorHeight)

@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Squircle gradient tile -->
+    <path android:pathData="M14,2 H34 A12,12 0 0 1 46,14 V34 A12,12 0 0 1 34,46 H14 A12,12 0 0 1 2,34 V14 A12,12 0 0 1 14,2 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="44"
+                android:endY="46"
+                android:startX="4"
+                android:startY="2"
+                android:type="linear">
+                <item android:color="#FF38BDF8" android:offset="0" />
+                <item android:color="#FF2563EB" android:offset="0.55" />
+                <item android:color="#FF1E3A8A" android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Subtle inner glass rim -->
+    <path
+        android:pathData="M14,2.8 H34 A11.2,11.2 0 0 1 45.2,14 V34 A11.2,11.2 0 0 1 34,45.2 H14 A11.2,11.2 0 0 1 2.8,34 V14 A11.2,11.2 0 0 1 14,2.8 Z"
+        android:strokeColor="#38FFFFFF"
+        android:strokeWidth="1.2" />
+    <!-- Folder back tab -->
+    <path android:pathData="M10,14.5 C10,12.8 11.3,11.5 13,11.5 H20.2 C21.2,11.5 22.1,12 22.7,12.8 L24.2,14.8 H35 C36.7,14.8 38,16.1 38,17.8 V28.5 C38,30.2 36.7,31.5 35,31.5 H13 C11.3,31.5 10,30.2 10,28.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="38"
+                android:endY="28"
+                android:startX="10"
+                android:startY="11"
+                android:type="linear">
+                <item android:color="#FFFBBF24" android:offset="0" />
+                <item android:color="#FFD97706" android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Folder front body -->
+    <path android:pathData="M13.2,16.5 H34.8 A3.2,3.2 0 0 1 38,19.7 V28.3 A3.2,3.2 0 0 1 34.8,31.5 H13.2 A3.2,3.2 0 0 1 10,28.3 V19.7 A3.2,3.2 0 0 1 13.2,16.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="38"
+                android:endY="33"
+                android:startX="10"
+                android:startY="16"
+                android:type="linear">
+                <item android:color="#FFFEF08A" android:offset="0" />
+                <item android:color="#FFFACC15" android:offset="0.45" />
+                <item android:color="#FFF59E0B" android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Top specular highlight -->
+    <path
+        android:pathData="M12.5,18 H35.5"
+        android:strokeColor="#8CFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="1.2" />
+    <!-- Recessed drive bar + status LED -->
+    <path
+        android:fillColor="#470F172A"
+        android:pathData="M16.1,22.5 H31.9 A2.1,2.1 0 0 1 34,24.6 A2.1,2.1 0 0 1 31.9,26.7 H16.1 A2.1,2.1 0 0 1 14,24.6 A2.1,2.1 0 0 1 16.1,22.5 Z" />
+    <path
+        android:fillColor="#FF4ADE80"
+        android:pathData="M15.6,24.6 A1.4,1.4 0 1 1 18.4,24.6 A1.4,1.4 0 1 1 15.6,24.6 Z" />
+    <path
+        android:fillColor="#BFFFFFFF"
+        android:pathData="M21.2,23.9 H30.3 A0.7,0.7 0 0 1 31,24.6 A0.7,0.7 0 0 1 30.3,25.3 H21.2 A0.7,0.7 0 0 1 20.5,24.6 A0.7,0.7 0 0 1 21.2,23.9 Z" />
+    <!-- LAN network bus and nodes -->
+    <path
+        android:pathData="M24,31.5 V37 M14.5,37 H33.5"
+        android:strokeColor="#FFE0F2FE"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.2" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12.4,37 A2.1,2.1 0 1 1 16.6,37 A2.1,2.1 0 1 1 12.4,37 Z M31.4,37 A2.1,2.1 0 1 1 35.6,37 A2.1,2.1 0 1 1 31.4,37 Z" />
+    <path
+        android:fillColor="#FFC6F432"
+        android:pathData="M21.4,37 A2.6,2.6 0 1 1 26.6,37 A2.6,2.6 0 1 1 21.4,37 Z"
+        android:strokeColor="#FF0F172A"
+        android:strokeWidth="1" />
+</vector>

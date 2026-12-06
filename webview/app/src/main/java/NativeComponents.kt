@@ -20,6 +20,8 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.FrameRateCategory
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -43,7 +45,7 @@ internal val LocalNativeSurfaceBacked=staticCompositionLocalOf{false}
 internal data class NativeSurface(val modifier:Modifier,val color:Color,val frosted:Boolean)
 @Composable internal fun nativeSurface(color:Color,shape:androidx.compose.ui.graphics.Shape?=null,cornerRadius:androidx.compose.ui.unit.Dp=24.dp,isolated:Boolean=false,backdrop:Backdrop?=LocalNativeBackdrop.current):NativeSurface {
     if(LocalNativeMaterial.current)return NativeSurface(Modifier,color,false)
-    val blurStrength=GlassMaterial.LocalControls.current.blurStrength
+    val controls=GlassMaterial.LocalControls.current
     val frosted=backdrop!=null&&GlassMaterial.LocalBlurEnabled.current&&android.os.Build.VERSION.SDK_INT>=31
     if(!frosted)return NativeSurface(Modifier,color,false)
     // Child controls share the parent's blur; popups own a separate window surface.
@@ -65,14 +67,15 @@ internal data class NativeSurface(val modifier:Modifier,val color:Color,val fros
         Modifier.squircleBorder(1.dp,edge,cornerRadius)
     }else Modifier
     return NativeSurface(Modifier.drawBackdrop(backdrop=backdrop!!,shape={actualShape},highlight=null,shadow=null,
-        effects={blur((36f*blurStrength/100f).dp.toPx())},onDrawSurface={drawRect(color.copy(alpha=color.alpha*(if(isolated).78f else .68f)))}).then(popupOutline),Color.Transparent,true)
+        effects={val radiusDp=GlassMaterial.surfaceBlurDp(controls.blurStrength);if(radiusDp>0f)blur(radiusDp.dp.toPx())},
+        onDrawSurface={controls.blurStrength;drawRect(color.copy(alpha=color.alpha*(if(isolated).78f else .68f)))}).then(popupOutline),Color.Transparent,true)
 }
 
 /** Selection windows render separately, so blur only the page that opened them. */
 @Composable internal fun NativePopupBackgroundBlur(open:Boolean) {
     if (!open || android.os.Build.VERSION.SDK_INT < 31 || !GlassMaterial.LocalBlurEnabled.current) return
     val radius = with(androidx.compose.ui.platform.LocalDensity.current) {
-        (36f * GlassMaterial.LocalControls.current.blurStrength / 100f).dp.toPx()
+        GlassMaterial.surfaceBlurDp(GlassMaterial.LocalControls.current.blurStrength).dp.toPx()
     }
     if (radius <= 0f) return
     val host = androidx.compose.ui.platform.LocalView.current
@@ -310,9 +313,22 @@ internal val NativeActionHeight = 56.dp
     }
 }
 
+@OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
 @Composable internal fun NativeMiuixProgress(label:String,progress:()->Float,accent:Color,track:Color) {
     if(LocalNativeMaterial.current){
-        androidx.compose.material3.LinearProgressIndicator(progress={progress().coerceIn(0f,1f)},modifier=Modifier.fillMaxWidth().semantics{contentDescription=label});return
+        val reduced=LocalNativeReducedMotion.current
+        androidx.compose.material3.LinearWavyProgressIndicator(
+            progress={progress().coerceIn(0f,1f)},
+            color=accent,
+            trackColor=track,
+            amplitude={p->if(reduced||p<=0.001f||p>=0.999f)0f else 1f},
+            modifier=Modifier.fillMaxWidth()
+                .then(if(!reduced)Modifier.preferredFrameRate(FrameRateCategory.High) else Modifier)
+                .semantics{
+                    contentDescription=label
+                    progressBarRangeInfo=ProgressBarRangeInfo(progress().coerceIn(0f,1f),0f..1f)
+                }
+        );return
     }
 
     val value=progress().coerceIn(0f,1f)
@@ -322,9 +338,22 @@ internal val NativeActionHeight = 56.dp
 }
 
 /** Unknown duration is never presented as a percentage; stop motion off-screen. */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
 @Composable internal fun NativeMiuixWaitingBar(label:String,animate:Boolean,accent:Color,track:Color) {
     if(LocalNativeMaterial.current&&animate){
-        androidx.compose.material3.LinearProgressIndicator(modifier=Modifier.fillMaxWidth().semantics{contentDescription=label});return
+        val reduced=LocalNativeReducedMotion.current
+        if(reduced){
+            androidx.compose.material3.LinearProgressIndicator(color=accent,trackColor=track,modifier=Modifier.fillMaxWidth().semantics{contentDescription=label})
+        }else{
+            androidx.compose.material3.LinearWavyProgressIndicator(
+                color=accent,
+                trackColor=track,
+                modifier=Modifier.fillMaxWidth()
+                    .preferredFrameRate(FrameRateCategory.High)
+                    .semantics{contentDescription=label}
+            )
+        }
+        return
     }
 
     val semantics=Modifier.fillMaxWidth().semantics{contentDescription=label;progressBarRangeInfo=ProgressBarRangeInfo.Indeterminate}

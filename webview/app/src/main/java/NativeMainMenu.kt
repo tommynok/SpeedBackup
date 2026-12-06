@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.*
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.clickable
@@ -675,13 +676,37 @@ internal fun validateNativeMenu(menu:JSONObject?) {
                                         BasicText(backupSourceLabel,style=style(11,true).copy(color=pillFg),maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                                     }
                                 }
-                                if(loadingStats&&!statsOk){
-                                    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                                        if(material)androidx.compose.material3.CircularProgressIndicator(modifier=Modifier.size(16.dp),strokeWidth=2.dp)
-                                        else top.yukonga.miuix.kmp.basic.CircularProgressIndicator(progress=null,size=16.dp,colors=top.yukonga.miuix.kmp.basic.ProgressIndicatorColors(tint,tint.copy(alpha=.4f),tint.copy(alpha=.16f)))
-                                        BasicText(NativeLanguage.text(feedbackContext,"正在掃描備份目錄…"),style=style(13).copy(color=secondaryInk))
+                                val statsPhase=when{loadingStats&&!statsOk->"loading";!statsOk->"empty";else->"ready"}
+                                androidx.compose.animation.AnimatedContent(
+                                    targetState=statsPhase,
+                                    transitionSpec={fadeIn(tween(220)) togetherWith fadeOut(tween(150))},
+                                    label="backupStatsPhase"
+                                ){phase->
+                                if(phase=="loading"){
+                                    val pulse=rememberInfiniteTransition(label="statsShimmer").animateFloat(
+                                        initialValue=0.08f,targetValue=0.22f,
+                                        animationSpec=infiniteRepeatable(tween(850,easing=FastOutSlowInEasing),RepeatMode.Reverse),
+                                        label="statsPulse"
+                                    ).value
+                                    val skel=controlInk.copy(alpha=pulse)
+                                    Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(10.dp)){
+                                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween){
+                                            Box(Modifier.width(96.dp).height(24.dp).clip(RoundedCornerShape(7.dp)).background(skel))
+                                            Box(Modifier.width(72.dp).height(14.dp).clip(RoundedCornerShape(6.dp)).background(skel))
+                                        }
+                                        Box(Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(999.dp)).background(skel))
+                                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(12.dp)){
+                                            Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(5.dp)){
+                                                Box(Modifier.width(64.dp).height(12.dp).clip(RoundedCornerShape(5.dp)).background(skel))
+                                                Box(Modifier.width(92.dp).height(16.dp).clip(RoundedCornerShape(6.dp)).background(skel))
+                                            }
+                                            Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(5.dp)){
+                                                Box(Modifier.width(64.dp).height(12.dp).clip(RoundedCornerShape(5.dp)).background(skel))
+                                                Box(Modifier.width(92.dp).height(16.dp).clip(RoundedCornerShape(6.dp)).background(skel))
+                                            }
+                                        }
                                     }
-                                }else if(!statsOk){
+                                }else if(phase=="empty"){
                                     val blockedHint=stats.optString("blockedHint")
                                     BasicText(NativeLanguage.text(feedbackContext,if(blockedHint.isNotEmpty()) blockedHint else "點擊掃描目前備份目錄統計"),style=style(13).copy(color=secondaryInk))
                                 }else{
@@ -697,34 +722,37 @@ internal fun validateNativeMenu(menu:JSONObject?) {
                                         statsState=="stale" -> " · "+NativeLanguage.text(feedbackContext,"上次統計")
                                         else -> ""
                                     }
-                                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.Bottom,horizontalArrangement=Arrangement.SpaceBetween){
-                                        BasicText(formatBytesShort(totalBytes),style=style(22,true).copy(color=controlInk,fontFeatureSettings="tnum"))
-                                        BasicText(NativeLanguage.text(feedbackContext,"共 $totalItems 項備份")+stateSuffix,style=style(12).copy(color=secondaryInk,fontFeatureSettings="tnum"))
-                                    }
-                                    val denom=(appBytes+customBytes).coerceAtLeast(1L).toFloat()
-                                    val appFrac=if(appBytes+customBytes>0L)(appBytes.toFloat()/denom).coerceIn(0f,1f) else 0f
-                                    val customFrac=if(appBytes+customBytes>0L)(customBytes.toFloat()/denom).coerceIn(0f,1f) else 0f
-                                    Row(Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(999.dp)).background(tileBg),horizontalArrangement=Arrangement.spacedBy(2.dp)){
-                                        if(appFrac>0f)Box(Modifier.weight(appFrac.coerceAtLeast(.04f)).fillMaxHeight().clip(RoundedCornerShape(999.dp)).background(appColor))
-                                        if(customFrac>0f)Box(Modifier.weight(customFrac.coerceAtLeast(.04f)).fillMaxHeight().clip(RoundedCornerShape(999.dp)).background(customColor))
-                                    }
-                                    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
-                                        Column(Modifier.weight(1f).padding(vertical=2.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
-                                            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                                                Box(Modifier.size(8.dp).clip(CircleShape).background(appColor))
-                                                BasicText(NativeLanguage.text(feedbackContext,"已備份應用"),style=style(12).copy(color=secondaryInk),maxLines=1)
-                                            }
-                                            BasicText("$appCount ${NativeLanguage.text(feedbackContext,"個")} · ${formatBytesShort(appBytes)}",style=style(14,true).copy(color=controlInk,fontFeatureSettings="tnum"),maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                    Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(10.dp)){
+                                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.Bottom,horizontalArrangement=Arrangement.SpaceBetween){
+                                            BasicText(formatBytesShort(totalBytes),style=style(22,true).copy(color=controlInk,fontFeatureSettings="tnum"))
+                                            BasicText(NativeLanguage.text(feedbackContext,"共 $totalItems 項備份")+stateSuffix,style=style(12).copy(color=secondaryInk,fontFeatureSettings="tnum"))
                                         }
-                                        Box(Modifier.width(1.dp).fillMaxHeight().padding(vertical=4.dp).background(controlInk.copy(alpha=.08f)))
-                                        Column(Modifier.weight(1f).padding(vertical=2.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
-                                            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                                                Box(Modifier.size(8.dp).clip(CircleShape).background(customColor))
-                                                BasicText(NativeLanguage.text(feedbackContext,"自定義備份"),style=style(12).copy(color=secondaryInk),maxLines=1)
+                                        val denom=(appBytes+customBytes).coerceAtLeast(1L).toFloat()
+                                        val appFrac=if(appBytes+customBytes>0L)(appBytes.toFloat()/denom).coerceIn(0f,1f) else 0f
+                                        val customFrac=if(appBytes+customBytes>0L)(customBytes.toFloat()/denom).coerceIn(0f,1f) else 0f
+                                        Row(Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(999.dp)).background(tileBg),horizontalArrangement=Arrangement.spacedBy(2.dp)){
+                                            if(appFrac>0f)Box(Modifier.weight(appFrac.coerceAtLeast(.04f)).fillMaxHeight().clip(RoundedCornerShape(999.dp)).background(appColor))
+                                            if(customFrac>0f)Box(Modifier.weight(customFrac.coerceAtLeast(.04f)).fillMaxHeight().clip(RoundedCornerShape(999.dp)).background(customColor))
+                                        }
+                                        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
+                                            Column(Modifier.weight(1f).padding(vertical=2.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
+                                                Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                                                    Box(Modifier.size(8.dp).clip(CircleShape).background(appColor))
+                                                    BasicText(NativeLanguage.text(feedbackContext,"已備份應用"),style=style(12).copy(color=secondaryInk),maxLines=1)
+                                                }
+                                                BasicText("$appCount ${NativeLanguage.text(feedbackContext,"個")} · ${formatBytesShort(appBytes)}",style=style(14,true).copy(color=controlInk,fontFeatureSettings="tnum"),maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                                             }
-                                            BasicText("$customCount ${NativeLanguage.text(feedbackContext,"項")} · ${formatBytesShort(customBytes)}",style=style(14,true).copy(color=controlInk,fontFeatureSettings="tnum"),maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                            Box(Modifier.width(1.dp).fillMaxHeight().padding(vertical=4.dp).background(controlInk.copy(alpha=.08f)))
+                                            Column(Modifier.weight(1f).padding(vertical=2.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
+                                                Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                                                    Box(Modifier.size(8.dp).clip(CircleShape).background(customColor))
+                                                    BasicText(NativeLanguage.text(feedbackContext,"自定義備份"),style=style(12).copy(color=secondaryInk),maxLines=1)
+                                                }
+                                                BasicText("$customCount ${NativeLanguage.text(feedbackContext,"項")} · ${formatBytesShort(customBytes)}",style=style(14,true).copy(color=controlInk,fontFeatureSettings="tnum"),maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                            }
                                         }
                                     }
+                                }
                                 }
                                 if(connection!=null){
                                     val connEntries=remember(connection){listOf(connection)+connection.optJSONArray("daemons")?.objects().orEmpty()}
@@ -1054,6 +1082,20 @@ internal fun validateNativeMenu(menu:JSONObject?) {
                         Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(if(material)16.dp else 24.dp))){
                             Box(Modifier.matchParentSize().layerBackdrop(previewBackdrop)
                                 .background(androidx.compose.ui.graphics.Brush.linearGradient(gradColors))) {
+                                androidx.compose.foundation.Canvas(Modifier.matchParentSize()) {
+                                    // Crisp geometric grid & high-contrast accents behind the preview glass
+                                    // so blur strength (0% -> 100%) and refraction changes are immediately visible.
+                                    val step=16.dp.toPx()
+                                    val dotR=1.6.dp.toPx()
+                                    val cols=(size.width/step).toInt()
+                                    val rows=(size.height/step).toInt()
+                                    for(r in 1..rows)for(c in 1..cols){
+                                        drawCircle(Color.White.copy(alpha=.24f),dotR,Offset(c*step,r*step))
+                                    }
+                                    drawRoundRect(Color(0xFF38BDF8).copy(alpha=.55f),Offset(size.width*.14f,size.height*.34f),androidx.compose.ui.geometry.Size(size.width*.24f,size.height*.46f),androidx.compose.ui.geometry.CornerRadius(12.dp.toPx()))
+                                    drawCircle(Color(0xFFF472B6).copy(alpha=.58f),size.height*.26f,Offset(size.width*.54f,size.height*.60f))
+                                    drawRoundRect(Color(0xFFFACC15).copy(alpha=.52f),Offset(size.width*.72f,size.height*.28f),androidx.compose.ui.geometry.Size(size.width*.20f,size.height*.42f),androidx.compose.ui.geometry.CornerRadius(10.dp.toPx()))
+                                }
                                 Box(Modifier.align(Alignment.TopEnd).offset(x=24.dp,y=(-24).dp).size(110.dp)
                                     .clip(androidx.compose.foundation.shape.CircleShape).background(Color.White.copy(alpha=.22f)))
                                 Box(Modifier.align(Alignment.BottomStart).offset(x=(-20).dp,y=24.dp).size(90.dp)

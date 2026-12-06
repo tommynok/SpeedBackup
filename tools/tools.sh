@@ -346,7 +346,7 @@ MODDIR_NAME="${MODDIR##*/}"
 script="${0##*/}"
 backup_version="202611270810"
 # Show readiness immediately, before cache/config checks and the UI relay exist.
-speedbackup_script_version="v1466"
+speedbackup_script_version="v1467"
 # Generated from versions.properties. tools_version.log records actual tool
 # versions; operation logs do not repeat release-version markers.
 # Compatibility input alias, independent of the release version.
@@ -684,6 +684,62 @@ _speedbackup_root_tmp_state_cleanup() {
 # unlink: Dex owns restoration receipts, shell owns workers, and final_cleanup
 # alone owns tree removal. Adapters must not promote a failed restore to deletion.
 # No subprocess/list generation here: stale recovery must keep its rebound scope.
+# Only reached for repeated, verified respawns. Scope the receipt to the run
+# (not TMPDIR, which may be a local pool job or a tar pipeline subshell).
+_restore_block_state() {
+    local _u="$1" _p="$2" _info
+    case $_u in ''|*[!0-9]*) return 1 ;; esac
+    case $_p in ''|*[!a-zA-Z0-9_.]*|.*|*.|*..*|[!a-zA-Z]*) return 1 ;; esac
+    [[ $_p = *.* ]] || return 1
+    _info="$(dumpsys package "$_p" 2>>"${SPEED_DEBUG_ERR_LOG:-/dev/null}")" || return 1
+    printf '%s\n' "$_info" | awk -v u="$_u" -v p="$_p" '
+        $1=="Package" {target=($2=="[" p "]"); active=0}
+        target && $1~/^codePath=/ {path=substr($1,10)}
+        target && $1=="User" {
+            active=($2==u ":")
+            if(active) {
+                for(i=3;i<=NF;i++){
+                    if($i=="installed=true") installed=1
+                    if($i~/^enabled=[0-4]$/) state=substr($i,9)
+                }
+            }
+        }
+        active && $1~/^firstInstallTime=/ {stamp=substr($1,18) "_" $2; active=0}
+        END{if(!installed || state=="" || path=="" || stamp=="")exit 1; print state, path, stamp}'
+}
+
+_restore_block_release() {
+    local _file="$1" _u _p _old _id _now _op
+    [[ -f $_file && ! -L $_file ]] || return 1
+    IFS=' ' read -r _u _p _old _id < "$_file" || return 1
+    [[ -n $_id && $_file = "$SPEEDBACKUP_RUN_TMPDIR/.restore-block.$_u.$_p" ]] || return 1
+    case $_old in 0) _op=default-state ;; 1) _op=enable ;; *) return 1 ;; esac
+    _now="$(_restore_block_state "$_u" "$_p")" || return 1
+    if [[ $_now = "3 $_id" ]]; then
+        cmd package "$_op" --user "$_u" "$_p" >/dev/null 2>>"${SPEED_DEBUG_ERR_LOG:-/dev/null}" || return 1
+        [[ $(_restore_block_state "$_u" "$_p") = "$_old $_id" ]] || return 1
+    elif [[ $_now != "$_old $_id" ]]; then
+        # Reinstalled package or an independent state change: do not override it.
+        _speed_debug_log "RESTORE_BLOCK_SUPERSEDED pkg=$_p user=$_u"
+        rm -f "$_file"; return $?
+    fi
+    _speed_debug_log "RESTORE_BLOCK_RELEASE pkg=$_p user=$_u enabled=$_old"
+    rm -f "$_file"
+}
+
+_restore_blocks_release() {
+    local _file _rc=0
+    [[ -n ${SPEEDBACKUP_RUN_TMPDIR:-} ]] || return 0
+    for _file in "$SPEEDBACKUP_RUN_TMPDIR"/.restore-block.*; do
+        [[ -e $_file ]] || continue
+        _restore_block_release "$_file" || {
+            _speed_debug_log "RESTORE_BLOCK_RELEASE_FAILED record=${_file##*/} retry=cleanup"
+            _rc=1
+        }
+    done
+    return "$_rc"
+}
+
 _speedbackup_run_resources() {
 	local _mode="$1" _resource _result=0
 	shift
@@ -732,6 +788,7 @@ _speedbackup_run_resources() {
 		else
 			_speedbackup_root_tmp_state_cleanup "$_release_reason" || true
 		fi
+		_restore_blocks_release || _SPEEDBACKUP_STATE_CLEANUP_FAILED=1
 		local _stop_pending="${SPEEDBACKUP_RUN_TMPDIR:-$TMPDIR}/.cgfreezer_stop_pending"
 		if ! _speedbackup_call_if_exists _cgroup_freezer_daemon_final_stop_unlink "$_release_reason"; then
 			_SPEEDBACKUP_STATE_CLEANUP_FAILED=1
@@ -1040,6 +1097,7 @@ _speedbackup_recover_run_state() {
     _restore_verify_settings || _recovery_rc=1
     _speedbackup_recover_uncertain_display || _recovery_rc=1
     _speedbackup_run_resources stale startup-recover || _recovery_rc=1
+    _restore_blocks_release || _recovery_rc=1
 	_speedbackup_run_resources stale-tail || true
 	if [[ -f "$TMPDIR/.cgfreezer_stop_pending" ]]; then
 		_cgroup_freezer_daemon_process_sweep startup-recover || _recovery_rc=1
@@ -7332,6 +7390,9 @@ _procwait_pkg_gone() {
 	# procwait emits one bounded ASCII receipt. Keep its status, avoid log-only processes.
 	_out="$("$EVENT_PROCWAIT_BIN" pkg-gone "$_user" "$_pkg" "$_timeout_ms" "$_stable_ms" 2>>${SPEED_DEBUG_ERR_LOG:-/dev/null})"
 	_rc=$?
+	if [[ $_rc = 124 && $_out = *" pids="[1-9]* ]]; then
+        case $_tag in internal_clear_after_stop|internal_clear_after_escalate) _respawn_hits=$((_respawn_hits+1)) ;; esac
+    fi
 	_flat="${_out//$'\n'/|}"
 	[[ -z $_flat ]] || _flat="${_flat}|"
 	_flat="${_flat:0:500}"
@@ -29688,6 +29749,32 @@ _restore_live_guard_kill_process_snapshot() {
 	return 0
 }
 
+_restore_block_respawn() {
+    local _p="$1" _u="$2" _run="${SPEEDBACKUP_RUN_TMPDIR:-}" _file _before _uid _id _old
+    [[ -n $_run && -d $_run && ! -L $_run && $_u = "${USER_ID:-$_u}" ]] || return 1
+    _restore_live_guard_pkg_critical "$_p" && return 1
+    _restore_pkg_default_home_or_ime "$_p" && return 1
+    _before="$(_restore_block_state "$_u" "$_p")" || return 1
+    _old="${_before%% *}"; _id="${_before#* }"
+    case $_old in 0|1) ;; *) return 1 ;; esac
+    # Exclude system packages and shared UIDs, including OEM variants.
+    _uid="$(cmd package list packages -3 -U --user "$_u" "$_p" | awk -v p="package:$_p" '$1==p {print substr($2,5)}')" || return 1
+    case $_uid in ''|*[!0-9]*) return 1 ;; esac
+    [[ $(cmd package list packages -U --user "$_u" --uid "$_uid") = "package:$_p uid:$_uid" ]] || return 1
+    _file="$_run/.restore-block.$_u.$_p"
+    (umask 077; set -C; printf '%s %s %s\n' "$_u" "$_p" "$_before" > "$_file") || return 1
+    _speed_debug_log "RESTORE_BLOCK_BEGIN pkg=$_p user=$_u enabled=$_old reason=verified_respawn"
+    if cmd package disable-user --user "$_u" "$_p" >/dev/null 2>>"${SPEED_DEBUG_ERR_LOG:-/dev/null}" &&
+       [[ $(_restore_block_state "$_u" "$_p") = "3 $_id" ]] &&
+       _force_stop_pkg_best_effort "$_p" restore_blocked &&
+       _procwait_pkg_gone "$_p" 1500 120 internal_clear_blocked "$_u"; then
+        _speed_debug_log "RESTORE_BLOCK_QUIET pkg=$_p user=$_u"
+        return 0
+    fi
+    _restore_block_release "$_file" || _speed_debug_log "RESTORE_BLOCK_ROLLBACK_PENDING pkg=$_p user=$_u"
+    return 1
+}
+
 _restore_live_guard_final_kill_recheck_pkg() {
 	local _pkg="$1" _label="${2:-$1}" _reason="${3:-restore_app_scope_done}" _force_mode="${4:-auto}" _recheck_ms _after _cnt _initial _fast _procwait_rc
 	_restore_live_guard_enabled || return 0
@@ -29707,22 +29794,30 @@ _restore_live_guard_final_kill_recheck_pkg() {
         _procwait_rc=$?
         if [[ $_procwait_rc = 124 && $_force_mode = auto ]]; then
             # The native scan saw a process. A cached empty observer result cannot override it.
+            local _verified_stops=0 _respawn_hits=0
             _force_stop_pkg_best_effort "$_pkg" restore_internal_clear_native_live
             _procwait_pkg_gone "$_pkg" 1000 120 internal_clear_after_stop "${user:-${USER_ID:-0}}"
             _procwait_rc=$?
             if [[ $_procwait_rc = 124 ]]; then
                 # Process respawned immediately after force-stop; escalate this single non-critical app
                 # to temporary cgroup freeze + force-stop without expanding the static cgroup allowlist.
-                local _escalate_cg_rc=0
+                local _escalate_cg_rc=0 _own_cg=0
                 _speed_debug_log "RESTORE_INTERNAL_CLEAR_RESPAWN_ESCALATE pkg=$_pkg label=$_label action=cgroup-freeze-then-force-stop"
                 _restore_lowrisk_guard_trimmed=0
-                _cgroup_freezer_start_app "$_pkg" "$_label" "restore_app_scope" "respawn_escalate" || _escalate_cg_rc=$?
+                if ! _cgroup_freezer_app_active_for_pkg "$_pkg"; then
+                    _own_cg=1
+                    _cgroup_freezer_start_app "$_pkg" "$_label" "restore_app_scope" "respawn_escalate" || _escalate_cg_rc=$?
+                fi
                 _speed_debug_log "RESTORE_INTERNAL_CLEAR_RESPAWN_ESCALATE_CGROUP pkg=$_pkg rc=$_escalate_cg_rc token=${CGROUP_FREEZER_APP_TOKEN:-none}"
                 _force_stop_pkg_best_effort "$_pkg" restore_internal_clear_respawn_escalate
                 _procwait_pkg_gone "$_pkg" 1000 120 internal_clear_after_escalate "${user:-${USER_ID:-0}}"
                 _procwait_rc=$?
-                if [[ $_procwait_rc != 0 && -n ${CGROUP_FREEZER_APP_TOKEN:-} && ${CGROUP_FREEZER_APP_PKG:-} = "$_pkg" ]]; then
-                    _cgroup_freezer_stop_app "restore_internal_clear_escalate_failed" || true
+                if [[ $_procwait_rc != 0 && $_own_cg = 1 && -n ${CGROUP_FREEZER_APP_TOKEN:-} && ${CGROUP_FREEZER_APP_PKG:-} = "$_pkg" ]]; then
+                    _cgroup_freezer_stop_app "restore_internal_clear_escalate_failed" || return 1
+                fi
+                if [[ $_procwait_rc = 124 && $_verified_stops = 2 && $_respawn_hits = 2 ]]; then
+                    _restore_block_respawn "$_pkg" "${user:-${USER_ID:-0}}"
+                    return $?
                 fi
             fi
             return "$_procwait_rc"
@@ -31374,7 +31469,11 @@ _force_stop_pkg_verify_daemon() {
 	_restore_status_flat_set "$_out" 900; _flat="$_RESTORE_STATUS_FLAT"
 	_speed_debug_log "FORCE_STOP_VERIFY_DIRECT stage=$_label pkg=$_pkg rc=$_rc ok=${_ok:-unknown} aliveAfter=${_alive_after:-unknown} aliveAfterPids=${_pids:-none} out=$_flat"
 	case $_rc:${_ok:-false}:$_alive_after in
-	0:true:false) rm -f "$_out" 2>/dev/null; return 0 ;;
+	0:true:false)
+        case $_label in restore_internal_clear_native_live|restore_internal_clear_respawn_escalate)
+            _verified_stops=$((_verified_stops+1)) ;;
+        esac
+        rm -f "$_out" 2>/dev/null; return 0 ;;
 	esac
 	rm -f "$_out" 2>/dev/null
 	return 1
@@ -33721,50 +33820,28 @@ _pm_install_split_writes_commit() {
 	return "$_rc"
 }
 
-# Existing guards remain active. A mere best-effort kill is not an empty-tree
-# guarantee; without a frozen scope require a successful stable-gone receipt.
-_restore_internal_quiet() {
-    local USER_ID="${user:-0}" _quiet_out _quiet_rc
-    if [[ -n ${CGROUP_FREEZER_APP_TOKEN:-} && ${CGROUP_FREEZER_APP_PKG:-} = "$name2" ]]; then
-        _quiet_out="$TMPDIR/.internal_quiet_${$}_${RANDOM}"
-        if ! _cgroup_freezer_wchan_combined_query "$name2" frozen "$_quiet_out"; then rm -f "$_quiet_out"; return 1; fi
-        if [[ -n $_CGROUP_WCHAN_COMBINED_PIDS ]]; then
-            awk -v pids="$_CGROUP_WCHAN_COMBINED_PIDS" 'BEGIN {good=0; expected=split(pids,ids,",")} /^CGFREEZER_WCHAN_DONE / {delete v; for(i=2;i<=NF;i++){split($i,a,"=");v[a[1]]=a[2]} good=(v["ok"]=="true" && v["expect"]=="frozen" && v["checked"]+0>0 && v["checked"]+0==expected && v["frozen"]==v["checked"] && v["unknown"]=="0" && v["mismatch"]=="0")} END{exit !good}' "$_quiet_out"
-            _quiet_rc=$?; rm -f "$_quiet_out"; return "$_quiet_rc"
-        fi
-        rm -f "$_quiet_out"
-        _restore_procwait_pkg_gone "$name2" 1000 120 internal_clear "${user:-0}"; return $?
-    fi
-    if [[ ${1:-before} = before ]]; then
-        _restore_live_guard_final_kill_recheck_pkg "$name2" "$name1" internal_clear auto || return 1
-    fi
-    _restore_procwait_pkg_gone "$name2" 1000 120 internal_clear "${user:-0}" >> "${SPEED_DEBUG_CMD_LOG:-/dev/null}" 2>> "${SPEED_DEBUG_ERR_LOG:-/dev/null}"
-}
+# A frozen PID can still own database handles. Always use the native
+# stable-gone transaction, even with a pre-existing app-scope guard.
 _restore_internal_clear() {
     local _capture_clear_receipt=0 _clear_receipt=""
-    if [[ -z ${CGROUP_FREEZER_APP_TOKEN:-} || ${CGROUP_FREEZER_APP_PKG:-} != "$name2" ]]; then
-        # The first scan starts the native quiet window. Only an explicit
-        # pre-mutation live receipt permits a second call through the guard.
-        if _restore_fastpath_enabled && _restore_live_guard_enabled &&
-            command -v _root_daemon_call_args_hot >/dev/null && command -v _dex_raw >/dev/null &&
-            ! _restore_live_guard_pkg_critical "$name2" && ! _restore_pkg_default_home_or_ime "$name2"; then
-            _capture_clear_receipt=1
-            dex_hiddenapi_raw restoreInternalClearQuiet "${user:-0}" "$name2" "$FILE_NAME2" "$FILE_PATH/$name2" if-gone >> "${SPEED_DEBUG_CMD_LOG:-/dev/null}" 2>> "${SPEED_DEBUG_ERR_LOG:-/dev/null}" || return 1
-            _capture_clear_receipt=0
-            case "$_clear_receipt" in
-                INTERNAL_CLEAR_COMPLETE) return 0 ;;
-                INTERNAL_CLEAR_GUARD_REQUIRED) ;;
-                *) return 1 ;;
-            esac
-        fi
-        _restore_live_guard_final_kill_recheck_pkg "$name2" "$name1" internal_clear auto || return 1
-        # Same two stable-gone checks, now inside the existing native transaction.
-        dex_hiddenapi_raw restoreInternalClearQuiet "${user:-0}" "$name2" "$FILE_NAME2" "$FILE_PATH/$name2" >> "${SPEED_DEBUG_CMD_LOG:-/dev/null}" 2>> "${SPEED_DEBUG_ERR_LOG:-/dev/null}"
-        return $?
+    # The first scan starts the native quiet window. Only an explicit
+    # pre-mutation live receipt permits a second call through the guard.
+    if _restore_fastpath_enabled && _restore_live_guard_enabled &&
+        command -v _root_daemon_call_args_hot >/dev/null && command -v _dex_raw >/dev/null &&
+        ! _restore_live_guard_pkg_critical "$name2" && ! _restore_pkg_default_home_or_ime "$name2"; then
+        _capture_clear_receipt=1
+        dex_hiddenapi_raw restoreInternalClearQuiet "${user:-0}" "$name2" "$FILE_NAME2" "$FILE_PATH/$name2" if-gone >> "${SPEED_DEBUG_CMD_LOG:-/dev/null}" 2>> "${SPEED_DEBUG_ERR_LOG:-/dev/null}" || return 1
+        _capture_clear_receipt=0
+        case "$_clear_receipt" in
+            INTERNAL_CLEAR_COMPLETE) return 0 ;;
+            INTERNAL_CLEAR_GUARD_REQUIRED) ;;
+            *) return 1 ;;
+        esac
     fi
-    _restore_internal_quiet || return 1
-    dex_hiddenapi_raw restoreInternalClear "${user:-0}" "$name2" "$FILE_NAME2" "$FILE_PATH/$name2" >> "${SPEED_DEBUG_CMD_LOG:-/dev/null}" 2>> "${SPEED_DEBUG_ERR_LOG:-/dev/null}" || return 1
-    _restore_internal_quiet after || return 1
+    _restore_live_guard_final_kill_recheck_pkg "$name2" "$name1" internal_clear auto || return 1
+    # Same two stable-gone checks, now inside the existing native transaction.
+    dex_hiddenapi_raw restoreInternalClearQuiet "${user:-0}" "$name2" "$FILE_NAME2" "$FILE_PATH/$name2" >> "${SPEED_DEBUG_CMD_LOG:-/dev/null}" 2>> "${SPEED_DEBUG_ERR_LOG:-/dev/null}"
+
 }
 
 Release_data() {
@@ -40804,6 +40881,11 @@ EOF_APP_INDEX
 	_speedbackup_progress_hint "開始批量恢復權限/AppOps/電池/SSAID，恢復守護 session 將在批量處理後統一釋放" "restore_post_appstate_begin"
 	flush_batch_appstate || _RESTORE_OTHER_FAILED=1
 	_speed_debug_log "RESTORE_LOW_RISK_GUARD_TRIM_SUMMARY count=${RESTORE_LOW_RISK_GUARD_TRIM_COUNT:-0}"
+    _restore_blocks_release || {
+        _RESTORE_OTHER_FAILED=1
+        _operation_problem restore_block_release_failed
+        echoRgb "未能復原應用啟用狀態，收尾時將再次嘗試。" 0
+    }
     if _restore_post_state_guard_stop_all "restore_post_appstate_done" &&
        { [[ -z ${_MAPS_TIMELINE_DEFERRED_DIR:-} ]] || ! _restore_post_state_guard_has_pending; }; then
         _maps_timeline_flush_deferred || _RESTORE_OTHER_FAILED=1
