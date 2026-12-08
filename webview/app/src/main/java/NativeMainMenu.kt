@@ -640,7 +640,12 @@ internal fun validateNativeMenu(menu:JSONObject?) {
                 } else if(page==1) {
                     val topLevel=!menu.has("actionGroup")
                     val stats=menu.optJSONObject("backupStats")?.takeIf{topLevel && it.length()>0}
-                    val backupSourceLabel=stats?.optString("label").orEmpty()
+                    val rawSourceLabel=stats?.optString("label").orEmpty()
+                    val backupSourceLabel=when{
+                        rawSourceLabel.startsWith("本地 · ") -> NativeLanguage.text(feedbackContext,"本地")+" · "+rawSourceLabel.removePrefix("本地 · ")
+                        rawSourceLabel=="本地"||rawSourceLabel=="本地備份"||rawSourceLabel=="遠端備份" -> NativeLanguage.text(feedbackContext,rawSourceLabel)
+                        else -> rawSourceLabel
+                    }
                     if(stats!=null)item("backup-stats-overview"){
                         val cardColor=Color(data.optLong("cardColor",0xff242424L).toInt())
                         val materialContainer=if(material)androidx.compose.material3.MaterialTheme.colorScheme.surfaceBright else Color.Unspecified
@@ -748,7 +753,7 @@ internal fun validateNativeMenu(menu:JSONObject?) {
                                                     Box(Modifier.size(8.dp).clip(CircleShape).background(customColor))
                                                     BasicText(NativeLanguage.text(feedbackContext,"自定義備份"),style=style(12).copy(color=secondaryInk),maxLines=1)
                                                 }
-                                                BasicText("$customCount ${NativeLanguage.text(feedbackContext,"項")} · ${formatBytesShort(customBytes)}",style=style(14,true).copy(color=controlInk,fontFeatureSettings="tnum"),maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                                BasicText("$customCount ${NativeLanguage.text(feedbackContext,"個")} · ${formatBytesShort(customBytes)}",style=style(14,true).copy(color=controlInk,fontFeatureSettings="tnum"),maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                                             }
                                         }
                                     }
@@ -814,97 +819,119 @@ internal fun validateNativeMenu(menu:JSONObject?) {
                     for(h in headingChoices)item(h.getString("id")){
                         BasicText(h.getString("label"),Modifier.padding(horizontal=nativeHeaderInset(material)),style=style(20,true))
                     }
-                    fun resolveIconKey(choiceId:String,choiceLabel:String,rawKey:String):String = if (rawKey == "list-location") "list_location" else rawKey.ifEmpty{
-                        when{
-                            choiceId=="group:id:backup" || choiceLabel=="備份" || choiceLabel=="备份" -> "backup"
-                            choiceId=="group:id:restore" || choiceLabel=="恢復" || choiceLabel=="恢复" -> "restore"
-                            choiceId=="group:id:tools" || choiceLabel=="工具" -> "tools"
-                            choiceId=="group:id:network" || choiceLabel=="網路連線" || choiceLabel=="网络连接" -> "remote_type"
-                            choiceLabel.contains("進階網路")||choiceLabel.contains("进阶网络")||choiceLabel.contains("診斷")||choiceLabel.contains("诊断") -> "discovery"
-                            choiceLabel.contains("上傳")||choiceLabel.contains("上传") -> "remote_upload_per_app"
-                            choiceLabel.contains("刪除遠端")||choiceLabel.contains("删除远端") -> "blacklist"
-                            choiceLabel.contains("編輯遠端")||choiceLabel.contains("编辑远端") -> "list_location"
-                            choiceLabel.contains("非串流恢復")||choiceLabel.contains("非串流恢复")||choiceLabel.contains("先下載")||choiceLabel.contains("先下载") -> "download-restore"
-                            choiceLabel.contains("串流恢復")||choiceLabel.contains("串流恢复") -> "remote_stream"
-                            choiceLabel=="本地恢復"||choiceLabel=="本地恢复" -> "Output_path"
-                            choiceLabel.contains("已更新") -> "update"
-                            choiceLabel.contains("ssaid",ignoreCase=true) && choiceLabel.contains("不含") -> "selinux"
-                            choiceLabel.contains("ssaid",ignoreCase=true) -> "android"
-                            choiceLabel.contains("統計")||choiceLabel.contains("统计") -> "storage"
-                            choiceLabel.contains("JSON結構")||choiceLabel.contains("JSON结构") -> "script-version"
-                            choiceLabel.contains("重生") -> "reset"
-                            choiceLabel.contains("轉換")||choiceLabel.contains("转换") -> "Backup_suffix"
-                            choiceLabel.contains("停止執行")||choiceLabel.contains("停止执行")||choiceLabel.contains("殺死")||choiceLabel.contains("杀死") -> "pc_auto_shutdown"
-                            choiceLabel.contains("資料夾")||choiceLabel.contains("文件夹")||choiceLabel.contains("媒體")||choiceLabel.contains("媒体") -> "backup_media"
-                            choiceLabel.contains("應用")||choiceLabel.contains("应用") -> "action-app"
-                            choiceLabel.contains("通訊")||choiceLabel.contains("通信")||choiceLabel.contains("簡訊")||choiceLabel.contains("短信")||choiceLabel.contains("聯絡") -> "action-comms"
-                            choiceLabel.contains("Wi-Fi",ignoreCase=true)||choiceLabel.contains("WiFi",ignoreCase=true) -> "action-wifi"
-                            choiceLabel.contains("完整性")||choiceLabel.contains("檢查")||choiceLabel.contains("检查") -> "action-check"
-                            choiceLabel.contains("壓縮")||choiceLabel.contains("压缩") -> "action-zip"
-                            choiceLabel.contains("網路")||choiceLabel.contains("网络")||choiceLabel.contains("連線")||choiceLabel.contains("连接") -> "remote_type"
-                            choiceLabel.contains("排程") -> "schedule"
-                            choiceLabel.contains("恢復")||choiceLabel.contains("恢复")||choiceLabel.contains("還原")||choiceLabel.contains("还原") -> "restore"
-                            choiceLabel.contains("備份")||choiceLabel.contains("备份") -> "backup"
-                            else -> "tools"
+                    /** Maps localized or Chinese menu labels/IDs to a canonical action tag for icons, subtitles, and ordering. */
+                    fun canonicalMenuTag(choiceId:String,choiceLabel:String):String {
+                        val l=choiceLabel.lowercase()
+                        return when{
+                            choiceId=="group:id:backup"||l in setOf("備份","备份","бэкап","резервное копирование") -> "group:backup"
+                            choiceId=="group:id:restore"||l in setOf("恢復","恢复","восстановление") -> "group:restore"
+                            choiceId=="group:id:tools"||l in setOf("工具","инструменты") -> "group:tools"
+                            choiceId=="group:id:network"||l in setOf("網路連線","网络连接","сеть","сеть и сервер","сетевое подключение") -> "group:network"
+                            l.contains("重生")||l.contains("обновить индекс json")||l.contains("пересоздать json") -> "refresh_json"
+                            l.contains("進階網路")||l.contains("进阶网络")||l.contains("診斷")||l.contains("诊断")||l.contains("диагностика сети") -> "network_diag"
+                            l.contains("上傳")||l.contains("上传")||l.contains("выгрузить на сервер") -> "upload_current"
+                            l.contains("刪除遠端")||l.contains("删除远端")||l.contains("очистить сервер")||l.contains("удаление удалённых") -> "delete_remote"
+                            l.contains("編輯遠端")||l.contains("编辑远端")||l.contains("備份管理")||l.contains("备份管理")||l.contains("управление бэкапами") -> "edit_remote"
+                            l.contains("非串流恢復")||l.contains("非串流恢复")||l.contains("先下載")||l.contains("先下载")||l.contains("скачать и восстановить") -> "remote_download_restore"
+                            l.contains("串流恢復")||l.contains("串流恢复")||l.contains("потоковое восстановление") -> "remote_stream_restore"
+                            l in setOf("本地恢復","本地恢复","локальное восстановление") -> "local_restore"
+                            l.contains("已更新")||l.contains("обновлённые приложения") -> "backup_updated"
+                            (l.contains("ssaid")&&l.contains("不含"))||l.contains("только ssaid") -> "restore_ssaid_only"
+                            l.contains("ssaid") -> "restore_ssaid_full"
+                            l.contains("統計")||l.contains("统计")||l.contains("сведения о бэкап")||l.contains("статистика бэкап") -> "stats"
+                            l.contains("json結構")||l.contains("json结构")||l.contains("проверка json")||l.contains("проверка структуры json") -> "check_json"
+                            l.contains("轉換")||l.contains("转换")||l.contains("имена папок")||l.contains("формат имён") -> "convert_names"
+                            l.contains("停止執行")||l.contains("停止执行")||l.contains("殺死")||l.contains("杀死")||l=="остановить" -> "stop_work"
+                            l in setOf("備份應用","备份应用","бэкап приложений") -> "backup_apps"
+                            l in setOf("恢復備份","恢复备份","восстановить бэкап","восстановление бэкапа") -> "restore_apps"
+                            ((l.contains("備份")||l.contains("备份"))&&(l.contains("資料夾")||l.contains("文件夹")))||l.contains("бэкап папок") -> "backup_folders"
+                            ((l.contains("恢復")||l.contains("恢复"))&&(l.contains("資料夾")||l.contains("文件夹")))||l.contains("восстановить папки") -> "restore_folders"
+                            ((l.contains("備份")||l.contains("备份"))&&l.contains("wifi"))||l.contains("бэкап wi-fi") -> "backup_wifi"
+                            ((l.contains("恢復")||l.contains("恢复"))&&l.contains("wifi"))||l.contains("восстановить wi-fi") -> "restore_wifi"
+                            l.contains("完整性")||l.contains("проверка архив") -> "check_archive"
+                            l.contains("排程")||l.contains("定時")||l.contains("定时")||l.contains("автобэкап")||l.contains("расписани") -> "schedule"
+                            l.contains("速度測試")||l.contains("тест скорости") -> "speedtest"
+                            l.contains("日誌")||l.contains("журнал") -> "logs"
+                            else -> "other"
                         }
                     }
-                    fun resolveSubtitle(choiceId:String,choiceLabel:String):String = when{
-                        topLevel && (choiceId=="group:id:backup" || choiceLabel=="備份" || choiceLabel=="备份") -> NativeLanguage.text(feedbackContext,"應用、資料與媒體完整封存")
-                        topLevel && (choiceId=="group:id:restore" || choiceLabel=="恢復" || choiceLabel=="恢复") -> NativeLanguage.text(feedbackContext,"從本地或遠端還原應用與設定")
-                        topLevel && (choiceId=="group:id:tools" || choiceLabel=="工具") -> NativeLanguage.text(feedbackContext,"壓縮檔完整性檢查與維護功能")
-                        topLevel && (choiceId=="group:id:network" || choiceLabel.contains("網路")||choiceLabel.contains("网络")||choiceLabel.contains("連線")||choiceLabel.contains("连接")) -> NativeLanguage.text(feedbackContext,"管理 SMB 與 WebDAV 遠端連線")
-                        choiceLabel=="備份應用"||choiceLabel=="备份应用" -> NativeLanguage.text(feedbackContext,"依清單完整封存 APK 與應用資料")
-                        choiceLabel.contains("已更新") -> NativeLanguage.text(feedbackContext,"僅封存版本變更的應用，快速省時")
-                        choiceLabel.contains("備份")&&choiceLabel.contains("資料夾") || choiceLabel.contains("备份")&&choiceLabel.contains("文件夹") -> NativeLanguage.text(feedbackContext,"封存媒體、相簿與指定外部目錄")
-                        choiceLabel.contains("備份")&&choiceLabel.contains("WiFi",ignoreCase=true) || choiceLabel.contains("备份")&&choiceLabel.contains("WiFi",ignoreCase=true) -> NativeLanguage.text(feedbackContext,"匯出並保存目前已儲存的無線網路設定")
-                        choiceLabel.contains("上傳")||choiceLabel.contains("上传") -> NativeLanguage.text(feedbackContext,"不重新打包，直接將本地備份推送至遠端")
-                        choiceLabel.contains("串流恢復")&&!choiceLabel.contains("非串流") || choiceLabel.contains("串流恢复")&&!choiceLabel.contains("非串流") -> NativeLanguage.text(feedbackContext,"邊下載邊解壓還原，不佔用本機儲存空間")
-                        choiceLabel.contains("非串流恢復")||choiceLabel.contains("非串流恢复")||choiceLabel.contains("先下載")||choiceLabel.contains("先下载") -> NativeLanguage.text(feedbackContext,"先完整下載封存檔至本機，校驗後再還原")
-                        choiceLabel=="本地恢復"||choiceLabel=="本地恢复" -> NativeLanguage.text(feedbackContext,"從本機備份目錄選擇備份集進行還原")
-                        choiceLabel=="恢復備份"||choiceLabel=="恢复备份" -> NativeLanguage.text(feedbackContext,"依恢復清單完整還原應用與資料")
-                        choiceLabel.contains("ssaid",ignoreCase=true)&&choiceLabel.contains("不含") -> NativeLanguage.text(feedbackContext,"僅還原含 SSAID 應用的安裝與權限狀態")
-                        choiceLabel.contains("ssaid",ignoreCase=true) -> NativeLanguage.text(feedbackContext,"針對含 SSAID 的應用完整還原套件與數據")
-                        choiceLabel.contains("恢復")&&choiceLabel.contains("資料夾") || choiceLabel.contains("恢复")&&choiceLabel.contains("文件夹") -> NativeLanguage.text(feedbackContext,"還原先前封存的自訂資料夾與媒體檔案")
-                        choiceLabel.contains("恢復")&&choiceLabel.contains("wifi",ignoreCase=true) || choiceLabel.contains("恢复")&&choiceLabel.contains("wifi",ignoreCase=true) -> NativeLanguage.text(feedbackContext,"還原封存檔內的 Wi-Fi 無線網路連線設定")
-                        choiceLabel.contains("進階網路")||choiceLabel.contains("进阶网络") -> NativeLanguage.text(feedbackContext,"遠端串流上下行測速、自訂網段與埠掃描")
-                        choiceLabel.contains("編輯遠端")||choiceLabel.contains("编辑远端") -> NativeLanguage.text(feedbackContext,"多選刪除遠端備份項目或重新整理圖示")
-                        choiceLabel.contains("刪除遠端")||choiceLabel.contains("删除远端") -> NativeLanguage.text(feedbackContext,"比對本機已移除應用，一鍵清理遠端舊備份")
-                        choiceLabel.contains("統計")||choiceLabel.contains("统计") -> NativeLanguage.text(feedbackContext,"檢視應用與自訂目錄的封存數量與體積")
-                        choiceLabel.contains("完整性") -> NativeLanguage.text(feedbackContext,"逐一驗證 tar / zst 封存檔結構是否完好")
-                        choiceLabel.contains("JSON結構")||choiceLabel.contains("JSON结构") -> NativeLanguage.text(feedbackContext,"檢查備份索引與設定 JSON 欄位合法性")
-                        choiceLabel.contains("重生") -> NativeLanguage.text(feedbackContext,"保留體積、版本、時間與 SSAID 重建索引")
-                        choiceLabel.contains("轉換")||choiceLabel.contains("转换") -> NativeLanguage.text(feedbackContext,"切換包名與應用名稱備份資料夾命名格式")
-                        choiceLabel.contains("停止執行")||choiceLabel.contains("停止执行")||choiceLabel.contains("殺死")||choiceLabel.contains("杀死") -> NativeLanguage.text(feedbackContext,"安全中止背景執行中的工作並釋放鎖定")
-                        choiceLabel.contains("排程") -> NativeLanguage.text(feedbackContext,"每日定時自動背景備份，不需手動操作")
-                        choiceLabel=="工具" -> NativeLanguage.text(feedbackContext,"壓縮檔完整性檢查與維護功能")
+                    fun resolveIconKey(choiceId:String,choiceLabel:String,rawKey:String):String = if (rawKey == "list-location") "list_location" else rawKey.ifEmpty{
+                        when(canonicalMenuTag(choiceId,choiceLabel)){
+                            "group:backup" -> "backup"
+                            "group:restore" -> "restore"
+                            "group:tools" -> "tools"
+                            "group:network" -> "remote_type"
+                            "network_diag" -> "discovery"
+                            "upload_current" -> "remote_upload_per_app"
+                            "delete_remote" -> "blacklist"
+                            "edit_remote" -> "list_location"
+                            "remote_download_restore" -> "download-restore"
+                            "remote_stream_restore" -> "remote_stream"
+                            "local_restore" -> "Output_path"
+                            "backup_updated" -> "update"
+                            "restore_ssaid_only" -> "selinux"
+                            "restore_ssaid_full" -> "android"
+                            "stats" -> "storage"
+                            "check_json" -> "script-version"
+                            "refresh_json" -> "reset"
+                            "convert_names" -> "Backup_suffix"
+                            "stop_work" -> "pc_auto_shutdown"
+                            "backup_folders","restore_folders" -> "backup_media"
+                            "backup_apps","restore_apps" -> "action-app"
+                            "backup_wifi","restore_wifi" -> "action-wifi"
+                            "check_archive" -> "action-check"
+                            "schedule" -> "schedule"
+                            "speedtest" -> "discovery"
+                            else -> when{
+                                choiceLabel.contains("應用")||choiceLabel.contains("应用")||choiceLabel.contains("приложен",true) -> "action-app"
+                                choiceLabel.contains("通訊")||choiceLabel.contains("通信")||choiceLabel.contains("簡訊")||choiceLabel.contains("短信")||choiceLabel.contains("聯絡")||choiceLabel.contains("связ",true) -> "action-comms"
+                                choiceLabel.contains("壓縮")||choiceLabel.contains("压缩")||choiceLabel.contains("архив",true) -> "action-zip"
+                                choiceLabel.contains("恢復")||choiceLabel.contains("恢复")||choiceLabel.contains("還原")||choiceLabel.contains("还原")||choiceLabel.contains("восстанов",true) -> "restore"
+                                choiceLabel.contains("備份")||choiceLabel.contains("备份")||choiceLabel.contains("бэкап",true) -> "backup"
+                                else -> "tools"
+                            }
+                        }
+                    }
+                    fun resolveSubtitle(choiceId:String,choiceLabel:String):String = when(canonicalMenuTag(choiceId,choiceLabel)){
+                        "group:backup" -> NativeLanguage.text(feedbackContext,"應用、資料與媒體完整封存")
+                        "group:restore" -> NativeLanguage.text(feedbackContext,"從本地或遠端還原應用與設定")
+                        "group:tools" -> NativeLanguage.text(feedbackContext,"壓縮檔完整性檢查與維護功能")
+                        "group:network" -> NativeLanguage.text(feedbackContext,"管理 SMB 與 WebDAV 遠端連線")
+                        "backup_apps" -> NativeLanguage.text(feedbackContext,"依清單完整封存 APK 與應用資料")
+                        "backup_updated" -> NativeLanguage.text(feedbackContext,"僅封存版本變更的應用，快速省時")
+                        "backup_folders" -> NativeLanguage.text(feedbackContext,"封存媒體、相簿與指定外部目錄")
+                        "backup_wifi" -> NativeLanguage.text(feedbackContext,"匯出並保存目前已儲存的無線網路設定")
+                        "upload_current" -> NativeLanguage.text(feedbackContext,"不重新打包，直接將本地備份推送至遠端")
+                        "remote_stream_restore" -> NativeLanguage.text(feedbackContext,"邊下載邊解壓還原，不佔用本機儲存空間")
+                        "remote_download_restore" -> NativeLanguage.text(feedbackContext,"先完整下載封存檔至本機，校驗後再還原")
+                        "local_restore" -> NativeLanguage.text(feedbackContext,"從本機備份目錄選擇備份集進行還原")
+                        "restore_apps" -> NativeLanguage.text(feedbackContext,"依恢復清單完整還原應用與資料")
+                        "restore_ssaid_only" -> NativeLanguage.text(feedbackContext,"僅還原含 SSAID 應用的安裝與權限狀態")
+                        "restore_ssaid_full" -> NativeLanguage.text(feedbackContext,"針對含 SSAID 的應用完整還原套件與數據")
+                        "restore_folders" -> NativeLanguage.text(feedbackContext,"還原先前封存的自訂資料夾與媒體檔案")
+                        "restore_wifi" -> NativeLanguage.text(feedbackContext,"還原封存檔內的 Wi-Fi 無線網路連線設定")
+                        "network_diag" -> NativeLanguage.text(feedbackContext,"遠端串流上下行測速、自訂網段與埠掃描")
+                        "edit_remote" -> NativeLanguage.text(feedbackContext,"多選刪除遠端備份項目或重新整理圖示")
+                        "delete_remote" -> NativeLanguage.text(feedbackContext,"比對本機已移除應用，一鍵清理遠端舊備份")
+                        "stats" -> NativeLanguage.text(feedbackContext,"檢視應用與自訂目錄的封存數量與體積")
+                        "check_archive" -> NativeLanguage.text(feedbackContext,"逐一驗證 tar / zst 封存檔結構是否完好")
+                        "check_json" -> NativeLanguage.text(feedbackContext,"檢查備份索引與設定 JSON 欄位合法性")
+                        "refresh_json" -> NativeLanguage.text(feedbackContext,"保留體積、版本、時間與 SSAID 重建索引")
+                        "convert_names" -> NativeLanguage.text(feedbackContext,"切換包名與應用名稱備份資料夾命名格式")
+                        "stop_work" -> NativeLanguage.text(feedbackContext,"安全中止背景執行中的工作並釋放鎖定")
+                        "schedule" -> NativeLanguage.text(feedbackContext,"每日定時自動背景備份，不需手動操作")
                         else -> ""
                     }
                     fun rowSubtitle(row:JSONObject,choiceId:String,choiceLabel:String):String =
                         row.optString("subtitle").ifEmpty{resolveSubtitle(choiceId,choiceLabel)}
-                    fun submenuPriority(r:JSONObject):Int {
-                        val l=r.getString("label")
-                        return when{
-                            // Backup heroes
-                            l=="備份應用"||l=="备份应用" -> 1
-                            l.contains("已更新") -> 2
-                            // Remote restore heroes (stream first, then download)
-                            l.contains("串流恢復")&&!l.contains("非串流") || l.contains("串流恢复")&&!l.contains("非串流") -> 1
-                            l.contains("非串流恢復")||l.contains("非串流恢复") -> 2
-                            // Local restore heroes
-                            l=="恢復備份"||l=="恢复备份" -> 1
-                            (l.contains("恢復")||l.contains("恢复"))&&(l.contains("資料夾")||l.contains("文件夹")) -> 2
-                            // Network heroes
-                            l.contains("進階網路")||l.contains("进阶网络") -> 1
-                            l.contains("編輯遠端")||l.contains("编辑远端") -> 2
-                            // Tools heroes & safe tail
-                            l.contains("統計")||l.contains("统计") -> 1
-                            l.contains("完整性") -> 2
-                            l.contains("JSON結構")||l.contains("JSON结构") -> 3
-                            l.contains("重生") -> 4
-                            l.contains("轉換")||l.contains("转换") -> 5
-                            l.contains("停止執行")||l.contains("停止执行")||l.contains("殺死")||l.contains("杀死") -> 99
-                            else -> 50
-                        }
+                    fun submenuPriority(r:JSONObject):Int = when(canonicalMenuTag(r.optString("id"),r.getString("label"))){
+                        "backup_apps","remote_stream_restore","restore_apps","network_diag","stats" -> 1
+                        "backup_updated","remote_download_restore","restore_folders","edit_remote","check_archive" -> 2
+                        "check_json" -> 3
+                        "refresh_json" -> 4
+                        "convert_names" -> 5
+                        "stop_work" -> 99
+                        else -> 50
                     }
                     fun heroAccentFor(iconKey:String,isDark:Boolean):Color = when(iconKey){
                         "restore","update","action-check","remote_stream" -> if(isDark)Color(0xFF34D399) else Color(0xFF10B981)
