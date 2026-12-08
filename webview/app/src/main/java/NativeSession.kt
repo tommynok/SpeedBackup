@@ -357,7 +357,7 @@ internal class NativeSession(private val context:Context,address:String,private 
         val model=appearance.apply(obj("epoch" to epoch,"seq" to ++sequence,"resumeSession" to api.identity,"body" to JSONArray(),"buttons" to JSONArray(),"tabs" to false,"selected" to -1,"bottom" to 20,"hint" to listOf(status,
             NativeLanguage.text(monitorContext,monitorMessage)
         ).filter{it.isNotEmpty()}.joinToString("\n")))
-        val language=appearance.values["language"]?:"zh-Hant"
+        val language=appearance.values["language"]?:"ru"
         NativeLanguage.set(language)
         page?.render(model)?:return
         // A managed main menu is handing ownership to the next host document.
@@ -402,7 +402,7 @@ internal class NativeSession(private val context:Context,address:String,private 
             model.put("backRoute","").put("returnToMenu",false).put("backPanel",-1)
         // Detach nested mutable page state before publishing across threads.
         val snapshot=JSONObject(model.toString())
-        catalog.localize(snapshot,appearance.values["language"]?:"zh-Hant")
+        catalog.localize(snapshot,appearance.values["language"]?:"ru")
         listener.model(snapshot)
     }}
     fun refresh(){execute{emit()}}

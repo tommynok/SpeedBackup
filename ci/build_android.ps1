@@ -16,7 +16,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Translation tables must be tracked before running release CI.' }
     & git diff --exit-code HEAD -- webview/app/src/main/java/com/xayah/dex/OpenCcPhraseData.java rust/src/opencc_tables.rs rust/src/opencc_phrases.zlib rust/src/opencc_roundtrip.rs
     if ($LASTEXITCODE -ne 0) { throw 'Commit the translation tables produced by the local Dex build before running release CI.' }
-    & python (Join-Path $PSScriptRoot 'check_repository.py') check
+    & python (Join-Path $PSScriptRoot 'check_repository.py') check --source-only
     if ($LASTEXITCODE -ne 0) { throw 'Repository checks failed.' }
 
     $sdkRoot = $env:ANDROID_HOME

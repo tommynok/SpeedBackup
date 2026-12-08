@@ -1580,7 +1580,7 @@ impl ReturnTask {
         command
             .env("CLASSPATH", &dex)
             .env("SPEEDBACKUP_UI_DEFER_READY",if defer_ready {"1"}else{"0"})
-            .env("SPEEDBACKUP_UI_LANGUAGE",web_language(None).unwrap_or_else(|_|"zh-Hant".into()))
+            .env("SPEEDBACKUP_UI_LANGUAGE",web_language(None).unwrap_or_else(|_|"ru".into()))
             .args(["/system/bin", "com.xayah.dex.AppListReturn"]);
         if let Some(url) = url {
             command.arg(url);
@@ -2465,7 +2465,7 @@ pub fn menu(args: &[String]) -> i32 { web_menu::run(args) }
 pub fn speedtest(args: &[String]) -> i32 { web_speedtest::run(args) }
 
 fn web_language(save: Option<&str>) -> io::Result<String> {
-    web_preference("language", "zh-Hant", |v| matches!(v,"zh-Hant"|"zh-Hans"), save)
+    web_preference("language", "ru", |v| matches!(v,"ru"|"zh-Hant"|"zh-Hans"), save)
 }
 fn valid_appearance(value: &str) -> bool {
     let fields:Vec<_>=value.split('\t').collect();
@@ -2620,7 +2620,7 @@ fn language_request(stream: &mut UiStream, req: &Request, config: Option<&mut Se
     let result=match req.method.as_str(){
         "GET" if req.body.is_empty()=>web_language(None),
         "POST" if req.headers.get("content-type").is_some_and(|v|v=="text/plain;charset=UTF-8")=> (||->io::Result<String>{
-            if !matches!(req.body.as_str(),"zh-Hant"|"zh-Hans"){return Err(err("invalid web language"));}
+            if !matches!(req.body.as_str(),"ru"|"zh-Hant"|"zh-Hans"){return Err(err("invalid web language"));}
             if let Some(state)=config {
                 let output=super::web_settings::language(&state.original,&req.body)?;
                 state.save_text(&output)?;
@@ -2649,7 +2649,7 @@ pub fn language_reload(args:&[String])->i32 {
         let pending=web_console::pending_language()?;
         // Explicit App preference is shared by backup/restore configs, including
         // a different entry directory selected after the original language change.
-        let saved=web_preference("language", "", |v| matches!(v,"zh-Hant"|"zh-Hans"), None)?;
+        let saved=web_preference("language", "", |v| matches!(v,"ru"|"zh-Hant"|"zh-Hans"), None)?;
         let target=pending.as_ref().map(|(_,value,_)|value.as_str()).or_else(||if saved.is_empty(){None}else{Some(saved.as_str())});
         if let Some(value)=target {
             let output=super::web_settings::language(&state.original,value)?;
@@ -2703,7 +2703,7 @@ pub fn prepare_origin(args: &[String]) -> i32 {
 fn preference_rule(key:&str)->(&'static str,fn(&str)->bool){
     match key {
         "monitor-transparency"=>return ("65",|v|v.parse::<u8>().is_ok_and(|n|n<=100&&n.to_string()==v)),
-        "language"=>return ("zh-Hant",|v|matches!(v,"zh-Hant"|"zh-Hans")),
+        "language"=>return ("ru",|v|matches!(v,"ru"|"zh-Hant"|"zh-Hans")),
         "style"=>return ("miuix",|v|matches!(v,"miuix"|"material")),
         "material-palette"=>return ("TonalSpot",|v|matches!(v,"TonalSpot"|"Neutral"|"Vibrant"|"Expressive"|"Rainbow"|"FruitSalad"|"Monochrome"|"Fidelity"|"Content"|"Cmf")),
         "material-spec"=>return ("SPEC_2025",|v|matches!(v,"SPEC_2021"|"SPEC_2025"|"SPEC_2026")),

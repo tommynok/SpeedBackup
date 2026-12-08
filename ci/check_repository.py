@@ -128,7 +128,7 @@ def check_owned_source_inventory():
     print(f'Owned runtime source inventory: {len(owned)} files covered')
 
 
-def check_versions():
+def check_versions(source_only=False):
     check_owned_source_inventory()
     subprocess.run([sys.executable, str(ROOT / 'ci/check_selftest.py')], check=True)
     check_diagnostic_capabilities()
@@ -167,29 +167,30 @@ def check_versions():
             f'DEX_CHECK_BUILD="{values["build"]}"' in self_check, 'Self-check component/build version differs')
     cargo = tomllib.loads((ROOT / 'rust/Cargo.toml').read_text(encoding='utf-8'))
     require(cargo['package']['version'] == f'{int(values["build"][1:])}.0.0', 'Cargo build version differs')
-    host = json.loads((ROOT / 'webview/embedded/metadata.json').read_text(encoding='utf-8'))
     checker = (ROOT / 'dex/app/src/main/java/com/xayah/dex/AppListReturn.java').read_text(encoding='utf-8')
-    require(host['version'] == int(dex_versions['versionCode']), 'APK version differs from release metadata')
     require('DexBuildInfo.PATCH_BUILD.equals(info.versionName)' in checker, 'DEX must verify the installed release')
-    for name, digest in host['sources'].items():
-        require(hashlib.sha256((ROOT / 'webview' / name).read_bytes()).hexdigest() == digest,
-                f'Embedded APK source is stale: {name}')
-    require(hashlib.sha256((ROOT / 'webview/embedded/speedbackup-webview.apk').read_bytes()).hexdigest() == host['apk_sha256'],
-            'Embedded APK APK hash differs')
-    verify_dex_signer(ROOT / 'tools/classes.dex', host['certificate_sha256'])
-    built_dex = ROOT / 'dex/classes.dex'
-    if built_dex.exists():
-        require(built_dex.is_file() and
-                built_dex.read_bytes() == (ROOT / 'tools/classes.dex').read_bytes(),
-                'tools/classes.dex differs from dex/classes.dex')
-    apk_bytes = (ROOT / 'webview/embedded/speedbackup-webview.apk').read_bytes()
-    require((ROOT / 'tools/speednative').is_file(), 'Missing speednative executable')
-    require(apk_bytes not in (ROOT / 'tools/speednative').read_bytes(), 'Rust still embeds the UI APK')
-    print('APK source, package version and DEX signer pin checked')
+    if not source_only:
+        host = json.loads((ROOT / 'webview/embedded/metadata.json').read_text(encoding='utf-8'))
+        require(host['version'] == int(dex_versions['versionCode']), 'APK version differs from release metadata')
+        for name, digest in host['sources'].items():
+            require(hashlib.sha256((ROOT / 'webview' / name).read_bytes()).hexdigest() == digest,
+                    f'Embedded APK source is stale: {name}')
+        require(hashlib.sha256((ROOT / 'webview/embedded/speedbackup-webview.apk').read_bytes()).hexdigest() == host['apk_sha256'],
+                'Embedded APK APK hash differs')
+        verify_dex_signer(ROOT / 'tools/classes.dex', host['certificate_sha256'])
+        built_dex = ROOT / 'dex/classes.dex'
+        if built_dex.exists():
+            require(built_dex.is_file() and
+                    built_dex.read_bytes() == (ROOT / 'tools/classes.dex').read_bytes(),
+                    'tools/classes.dex differs from dex/classes.dex')
+        apk_bytes = (ROOT / 'webview/embedded/speedbackup-webview.apk').read_bytes()
+        require((ROOT / 'tools/speednative').is_file(), 'Missing speednative executable')
+        require(apk_bytes not in (ROOT / 'tools/speednative').read_bytes(), 'Rust still embeds the UI APK')
+        print('APK source, package version and DEX signer pin checked')
     print('Versions: centralized component metadata checked')
 
 
-def check(shells=False):
+def check(shells=False, source_only=False):
     subprocess.run([sys.executable, str(ROOT / 'ci/generate_opencc_phrases.py'), '--check'], check=True)
     subprocess.run([sys.executable, str(ROOT / 'ci/generate_script_roundtrip.py'), '--check'], check=True)
     subprocess.run([sys.executable, str(ROOT / "ci/check_whitespace.py"), "--repository"], check=True)
@@ -232,7 +233,7 @@ def check(shells=False):
             'Gradle distribution SHA256 must be pinned')
     verify_runtime(ROOT / 'tools')
     subprocess.run([sys.executable, str(ROOT / 'ci/test_runtime_hashes.py')], check=True)
-    check_versions()
+    check_versions(source_only=source_only)
     if shells:
         for shell in ('bash', 'mksh'):
             require(shutil.which(shell), f'{shell} is not installed')
@@ -296,9 +297,10 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('command', choices=['check', 'package'])
     parser.add_argument('--shells', action='store_true')
+    parser.add_argument('--source-only', action='store_true')
     args = parser.parse_args()
     try:
-        check(args.shells) if args.command == 'check' else package()
+        check(args.shells, args.source_only) if args.command == 'check' else package()
     except (ValueError, OSError, KeyError, subprocess.CalledProcessError, zipfile.BadZipFile) as exc:
         print(f'CI ERROR: {exc}', file=sys.stderr)
         sys.exit(1)

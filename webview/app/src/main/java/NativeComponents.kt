@@ -117,13 +117,15 @@ internal data class NativeSurface(val modifier:Modifier,val color:Color,val fros
 
 }
 
+internal fun isBackNavigationLabel(label:String):Boolean=label.startsWith("返回")||label=="Назад"||label=="В главное меню"||label.startsWith("К ")
+
 internal val NativeActionHeight = 56.dp
 
 /** Standard Miuix actions share the global surface setting and their parent blur. */
 @Composable internal fun NativeDialogButton(label:String,style:String,foreground:Color,background:Color,textStyle:TextStyle,enabled:Boolean=true,modifier:Modifier=Modifier,centered:Boolean=true,visualEnabled:Boolean=enabled,dropdown:Boolean=false,navigation:Boolean=false,returnArrow:Boolean=false,primary:Boolean=false,destructive:Boolean=false,onClick:()->Unit) {
     if(LocalNativeMaterial.current){MaterialAction(label,textStyle,enabled,modifier,primary,dropdown,navigation,returnArrow,destructive,onClick);return}
 
-    if(navigation&&label.isNotBlank()&&!returnArrow&&!label.startsWith("返回")){
+    if(navigation&&label.isNotBlank()&&!returnArrow&&!isBackNavigationLabel(label)){
         NativePreferenceScale { top.yukonga.miuix.kmp.preference.ArrowPreference(title=label,
             modifier=modifier,enabled=enabled,onClick=onClick,insideMargin=PaddingValues(vertical=16.dp),startAction=nativeSettingIconSlot(enabled)) }
         return
@@ -134,7 +136,7 @@ internal val NativeActionHeight = 56.dp
             top.yukonga.miuix.kmp.basic.IconButton(onClick=onClick,enabled=enabled,modifier=modifier.heightIn(min=48.dp)){NativePreferenceArrow(dropdown,ink.copy(alpha=ink.alpha*.65f),returnArrow)}
             return
         }
-        val backwards=returnArrow||label.startsWith("返回")
+        val backwards=returnArrow||isBackNavigationLabel(label)
         NativePreferenceScale {
             top.yukonga.miuix.kmp.basic.BasicComponent(title=label,modifier=modifier,enabled=enabled,onClick=onClick,
                 insideMargin=PaddingValues(vertical=16.dp),

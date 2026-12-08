@@ -111,10 +111,10 @@ internal fun NativeSpeedTestView(
         phase == "preparing" || phase == "cleaning" -> cyanColor
         phase == "error" -> roseColor
         phase == "done" -> when {
-            grade.contains("極") || grade.contains("极") || grade.contains("4.") -> greenColor
-            grade.contains("高") || grade.contains("3.") || grade.contains("優") || grade.contains("优") -> blueColor
-            grade.contains("良好") || grade.contains("2.") -> cyanColor
-            grade.contains("普通") || grade.contains("一般") -> amberColor
+            grade.contains("極") || grade.contains("极") || grade.contains("4.") || grade.contains("Сверх", true) || grade.contains("Макс", true) || grade.contains("Отлич", true) -> greenColor
+            grade.contains("高") || grade.contains("3.") || grade.contains("優") || grade.contains("优") || grade.contains("Высок", true) -> blueColor
+            grade.contains("良好") || grade.contains("2.") || grade.contains("Хорош", true) -> cyanColor
+            grade.contains("普通") || grade.contains("一般") || grade.contains("Средн", true) -> amberColor
             else -> roseColor
         }
         targetReady -> accent
@@ -309,7 +309,7 @@ internal fun NativeSpeedTestView(
                                             modifier = Modifier.weight(0.65f),
                                             bg = innerTileBg,
                                             label = NativeLanguage.text(context, "已用時間"),
-                                            value = String.format(Locale.US, "%.1f 秒", elapsedMs / 1000.0),
+                                            value = NativeLanguage.text(context, String.format(Locale.US, "%.1f 秒", elapsedMs / 1000.0)),
                                             dotColor = cyanColor,
                                             titleStyle = ts(11, false, mutedInk),
                                             valueStyle = ts(13, true, controlInk).copy(fontFeatureSettings = "tnum")

@@ -778,7 +778,7 @@ internal fun consolePrefetchEdge(direction:Int,before:Long,after:Long,viewport:I
                     val label=n.getString("label")
                     val textWidth=with(footerDensity){footerMeasurer.measure(AnnotatedString(label),actionText,softWrap=false).size.width.toDp()}
                     // Reserve a full touch target even for a one-character action.
-                    (textWidth+actionPadding+if(label.startsWith("返回"))24.dp else 0.dp).coerceAtLeast(48.dp)
+                    (textWidth+actionPadding+if(isBackNavigationLabel(label))24.dp else 0.dp).coerceAtLeast(48.dp)
                 }
                 val needed=widths.fold(0.dp){sum,width->sum+width}
                 val stack=footer.size>1&&needed>available
@@ -1068,7 +1068,7 @@ internal fun consolePrefetchEdge(direction:Int,before:Long,after:Long,viewport:I
 
 // Stable numeric cells shared by packaging/compression and extraction. The
 // event stream and progress animation retain their original update cadence.
-private val transferProgress=Regex("^(.+?)\\s+已[處处]理[約约]([0-9]+(?:\\.[0-9]+)?\\s+\\S+)\\s+([0-9]+(?:\\.[0-9]+)?\\s+\\S+/s)$")
+private val transferProgress=Regex("^(.+?)\\s+(?:已[處处]理[約约]|обработано\\s*≈?)([0-9]+(?:\\.[0-9]+)?\\s+\\S+)\\s+([0-9]+(?:\\.[0-9]+)?\\s+\\S+/s)$")
 private val transferPercentage=Regex("^(.*?)([0-9]+(?:\\.[0-9]+)?%)$")
 @Composable private fun NativeProgressLabel(label:String,s:NativeDocumentStyle) {
     val match=transferProgress.matchEntire(label.trim())
@@ -1094,12 +1094,14 @@ private val transferPercentage=Regex("^(.*?)([0-9]+(?:\\.[0-9]+)?%)$")
                 }
             }
             val speedColor=if(LocalNativeMaterial.current)androidx.compose.material3.MaterialTheme.colorScheme.tertiary else Color(0xFF10B981)
+            val processedLabel=if(label.contains("обработано"))"Обработано ≈" else if(label.contains("已处理"))"已处理约" else "已處理約"
+            val speedLabel=NativeLanguage.text(androidx.compose.ui.platform.LocalContext.current,"速度")
             if(wide)Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)){
-                metric(if(label.contains("已处理"))"已处理约" else "已處理約",match.groupValues[2],s.text,Modifier.weight(1f))
-                metric("速度",match.groupValues[3],speedColor,Modifier.weight(1f))
+                metric(processedLabel,match.groupValues[2],s.text,Modifier.weight(1f))
+                metric(speedLabel,match.groupValues[3],speedColor,Modifier.weight(1f))
             }else Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
-                metric(if(label.contains("已处理"))"已处理约" else "已處理約",match.groupValues[2],s.text,Modifier.fillMaxWidth())
-                metric("速度",match.groupValues[3],speedColor,Modifier.fillMaxWidth())
+                metric(processedLabel,match.groupValues[2],s.text,Modifier.fillMaxWidth())
+                metric(speedLabel,match.groupValues[3],speedColor,Modifier.fillMaxWidth())
             }
         }
     }
@@ -1266,15 +1268,15 @@ private val transferPercentage=Regex("^(.*?)([0-9]+(?:\\.[0-9]+)?%)$")
         val phaseHint="$jobTitle $rawPhase"
         val (targetColor,stageBadge)=when{
             ended -> greenC to NativeLanguage.text(context,"工作已完成")
-            rawPhase.contains("失敗")||rawPhase.contains("失败")||rawPhase.contains("錯誤")||rawPhase.contains("错误")||rawPhase.contains("中斷")||rawPhase.contains("中断")||rawPhase.contains("停止") -> roseC to NativeLanguage.text(context,"狀態異常／中止")
-            jobTitle=="備份管理"||jobTitle=="备份管理" -> violetC to NativeLanguage.text(context,"備份管理")
-            phaseHint.contains("串流")||phaseHint.contains("上傳")||phaseHint.contains("上传")||phaseHint.contains("發送")||phaseHint.contains("发送") -> cyanC to NativeLanguage.text(context,"遠端串流傳輸")
-            phaseHint.contains("解壓")||phaseHint.contains("解压")||phaseHint.contains("還原")||phaseHint.contains("还原")||phaseHint.contains("恢復")||phaseHint.contains("恢复")||phaseHint.contains("下載")||phaseHint.contains("下载")||phaseHint.contains("安裝")||phaseHint.contains("安装") -> greenC to NativeLanguage.text(context,"正在解壓還原")
-            phaseHint.contains("守護")||phaseHint.contains("守护")||phaseHint.contains("cgroup",ignoreCase=true)||phaseHint.contains("凍結")||phaseHint.contains("冻结")||phaseHint.contains("快照") -> violetC to NativeLanguage.text(context,"備份守護與快照")
-            phaseHint.contains("檢查")||phaseHint.contains("检查")||phaseHint.contains("驗證")||phaseHint.contains("验证")||phaseHint.contains("校驗")||phaseHint.contains("校验")||phaseHint.contains("掃描")||phaseHint.contains("扫描")||phaseHint.contains("JSON",ignoreCase=true) -> amberC to NativeLanguage.text(context,"正在校驗檢查")
-            phaseHint.contains("統計")||phaseHint.contains("统计") -> cyanC to NativeLanguage.text(context,"正在統計分析")
-            phaseHint.contains("重生")||phaseHint.contains("轉換")||phaseHint.contains("转换")||phaseHint.contains("刪除")||phaseHint.contains("删除")||phaseHint.contains("清理") -> violetC to NativeLanguage.text(context,"正在維護處理")
-            hasTransferMetrics||phaseHint.contains("備份")||phaseHint.contains("备份")||phaseHint.contains("壓縮")||phaseHint.contains("压缩")||phaseHint.contains("封裝")||phaseHint.contains("封装") -> blueC to NativeLanguage.text(context,"正在封裝處理")
+            rawPhase.contains("失敗")||rawPhase.contains("失败")||rawPhase.contains("錯誤")||rawPhase.contains("错误")||rawPhase.contains("中斷")||rawPhase.contains("中断")||rawPhase.contains("停止")||rawPhase.contains("ошиб",true)||rawPhase.contains("сбой",true)||rawPhase.contains("прерв",true)||rawPhase.contains("останов",true) -> roseC to NativeLanguage.text(context,"狀態異常／中止")
+            jobTitle=="備份管理"||jobTitle=="备份管理"||jobTitle=="Управление бэкапами" -> violetC to NativeLanguage.text(context,"備份管理")
+            phaseHint.contains("串流")||phaseHint.contains("上傳")||phaseHint.contains("上传")||phaseHint.contains("發送")||phaseHint.contains("发送")||phaseHint.contains("поток",true)||phaseHint.contains("выгруз",true)||phaseHint.contains("отправ",true) -> cyanC to NativeLanguage.text(context,"遠端串流傳輸")
+            phaseHint.contains("解壓")||phaseHint.contains("解压")||phaseHint.contains("還原")||phaseHint.contains("还原")||phaseHint.contains("恢復")||phaseHint.contains("恢复")||phaseHint.contains("下載")||phaseHint.contains("下载")||phaseHint.contains("安裝")||phaseHint.contains("安装")||phaseHint.contains("распаков",true)||phaseHint.contains("восстанов",true)||phaseHint.contains("загруз",true)||phaseHint.contains("установ",true) -> greenC to NativeLanguage.text(context,"正在解壓還原")
+            phaseHint.contains("守護")||phaseHint.contains("守护")||phaseHint.contains("cgroup",ignoreCase=true)||phaseHint.contains("凍結")||phaseHint.contains("冻结")||phaseHint.contains("快照")||phaseHint.contains("защит",true)||phaseHint.contains("замороз",true)||phaseHint.contains("снимок",true) -> violetC to NativeLanguage.text(context,"備份守護與快照")
+            phaseHint.contains("檢查")||phaseHint.contains("检查")||phaseHint.contains("驗證")||phaseHint.contains("验证")||phaseHint.contains("校驗")||phaseHint.contains("校验")||phaseHint.contains("掃描")||phaseHint.contains("扫描")||phaseHint.contains("JSON",ignoreCase=true)||phaseHint.contains("провер",true)||phaseHint.contains("сканир",true) -> amberC to NativeLanguage.text(context,"正在校驗檢查")
+            phaseHint.contains("統計")||phaseHint.contains("统计")||phaseHint.contains("анализ",true)||phaseHint.contains("подсч",true)||phaseHint.contains("статист",true) -> cyanC to NativeLanguage.text(context,"正在統計分析")
+            phaseHint.contains("重生")||phaseHint.contains("轉換")||phaseHint.contains("转换")||phaseHint.contains("刪除")||phaseHint.contains("删除")||phaseHint.contains("清理")||phaseHint.contains("обслуж",true)||phaseHint.contains("удален",true)||phaseHint.contains("очист",true)||phaseHint.contains("конверт",true) -> violetC to NativeLanguage.text(context,"正在維護處理")
+            hasTransferMetrics||phaseHint.contains("備份")||phaseHint.contains("备份")||phaseHint.contains("壓縮")||phaseHint.contains("压缩")||phaseHint.contains("封裝")||phaseHint.contains("封装")||phaseHint.contains("бэкап",true)||phaseHint.contains("сжат",true)||phaseHint.contains("упаков",true)||phaseHint.contains("архив",true) -> blueC to NativeLanguage.text(context,"正在封裝處理")
             else -> blueC to NativeLanguage.text(context,"作業執行中")
         }
         val phaseColor by androidx.compose.animation.animateColorAsState(targetColor,tween(320),label="consolePhaseColor")
@@ -1310,12 +1312,12 @@ private val transferPercentage=Regex("^(.*?)([0-9]+(?:\\.[0-9]+)?%)$")
             else->""
         }
         val cleanStepText=run{
-            val stripped=if(pctText.isNotEmpty()&&stepTextRaw.contains(pctText)) stepTextRaw.replace("約$pctText","").replace("约$pctText","").replace(pctText,"").trim().trimEnd('·','・',' ') else stepTextRaw
+            val stripped=if(pctText.isNotEmpty()&&stepTextRaw.contains(pctText)) stepTextRaw.replace("約$pctText","").replace("约$pctText","").replace("≈$pctText","").replace(pctText,"").trim().trimEnd('·','・',' ') else stepTextRaw
             when(stripped){
-                "封裝","封装","封存"->NativeLanguage.text(context,"即時封裝")
-                "解壓","解压"->NativeLanguage.text(context,"即時解壓")
-                "壓縮","压缩"->NativeLanguage.text(context,"即時壓縮")
-                "傳輸","传输"->NativeLanguage.text(context,"即時傳輸")
+                "封裝","封装","封存","Упаковка"->NativeLanguage.text(context,"即時封裝")
+                "解壓","解压","Распаковка"->NativeLanguage.text(context,"即時解壓")
+                "壓縮","压缩","Сжатие"->NativeLanguage.text(context,"即時壓縮")
+                "傳輸","传输","Передача"->NativeLanguage.text(context,"即時傳輸")
                 ""->if(pctText.isNotEmpty())NativeLanguage.text(context,"即時進度") else stepTextRaw
                 else->stripped
             }

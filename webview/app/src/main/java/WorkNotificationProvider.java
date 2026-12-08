@@ -24,9 +24,9 @@ public final class WorkNotificationProvider extends ContentProvider {
         if ("schedule-result".equals(method)) {
             if (arg == null || arg.length() > 200) throw new IllegalArgumentException("invalid schedule result");
             Context context = getContext();
-            String language = context.getSharedPreferences(WorkGuardService.PREFS, 0).getString("uiLanguage", "zh-Hant");
+            String language = context.getSharedPreferences(WorkGuardService.PREFS, 0).getString("uiLanguage", "ru");
             NativeCatalog catalog = NativeCatalog.Companion.get(context);
-            String title = "zh-Hans".equals(language) ? "定时备份" : "排程備份";
+            String title = catalog.text("排程備份", language);
             data = new Bundle();
             NotificationChannel ch = new NotificationChannel("scheduled-backup-silent", title, NotificationManager.IMPORTANCE_LOW);
             ch.setSound(null, null);
@@ -45,20 +45,33 @@ public final class WorkNotificationProvider extends ContentProvider {
         long token = Binder.clearCallingIdentity();
         try {
             Context ctx = getContext();
+            String uiLang = ctx.getSharedPreferences(WorkGuardService.PREFS, 0).getString("uiLanguage", "ru");
+            NativeCatalog uiCatalog = "ru".equals(uiLang) ? NativeCatalog.Companion.get(ctx) : null;
             NotificationManager manager = ctx.getSystemService(NotificationManager.class);
             NotificationChannel channel = data.getParcelable("channel");
             Bundle result = new Bundle();
             if (channel == null || !manager.areNotificationsEnabled()) return result;
+            if (uiCatalog != null && channel.getName() != null) {
+                channel = new NotificationChannel(channel.getId(), uiCatalog.text(channel.getName().toString(), uiLang), channel.getImportance());
+            }
             manager.createNotificationChannel(channel);
             if (manager.getNotificationChannel(channel.getId()).getImportance() == NotificationManager.IMPORTANCE_NONE)
                 return result;
             if (smallIcon == null) smallIcon = Icon.createWithBitmap(com.xayah.dex.SpeedBackupIcons.notificationBitmap(96));
+            String nTitle = data.getString("title");
+            String nText = data.getString("text");
+            String nSub = data.getString("sub");
+            if (uiCatalog != null) {
+                if (nTitle != null) nTitle = uiCatalog.text(nTitle, uiLang);
+                if (nText != null) nText = uiCatalog.text(nText, uiLang);
+                if (nSub != null) nSub = uiCatalog.text(nSub, uiLang);
+            }
             Notification.Builder b = new Notification.Builder(ctx, channel.getId())
                     .setSmallIcon(smallIcon).setColor(0xff2f6fed)
-                    .setContentTitle(data.getString("title")).setContentText(data.getString("text"))
+                    .setContentTitle(nTitle).setContentText(nText)
                     .setOngoing(data.getBoolean("ongoing")).setAutoCancel(data.getBoolean("autoCancel"))
                     .setOnlyAlertOnce(data.getBoolean("once")).setShowWhen(data.getBoolean("showWhen"))
-                    .setWhen(data.getLong("when")).setSubText(data.getString("sub"))
+                    .setWhen(data.getLong("when")).setSubText(nSub)
                     .setGroup(data.getString("group")).setGroupSummary(data.getBoolean("summary"));
             Bitmap icon = data.getParcelable("icon");
             if (icon != null) b.setLargeIcon(icon);
@@ -69,11 +82,14 @@ public final class WorkNotificationProvider extends ContentProvider {
             }
             ArrayList<String> lines = data.getStringArrayList("lines");
             String big = data.getString("big");
+            if (uiCatalog != null && big != null) big = uiCatalog.text(big, uiLang);
+            String metric = data.getString("metric");
+            if (uiCatalog != null && metric != null) metric = uiCatalog.text(metric, uiLang);
             if (lines != null && !lines.isEmpty()) {
                 Notification.InboxStyle style = new Notification.InboxStyle();
-                if (big != null && !big.isEmpty()) style.setBigContentTitle(data.getString("title"));
-                for (String line : lines) style.addLine(line);
-                if (data.getString("metric") != null) style.setSummaryText(data.getString("metric"));
+                if (big != null && !big.isEmpty()) style.setBigContentTitle(nTitle);
+                for (String line : lines) style.addLine(uiCatalog != null ? uiCatalog.text(line, uiLang) : line);
+                if (metric != null) style.setSummaryText(metric);
                 b.setStyle(style);
             } else if (big != null && !big.isEmpty()) b.setStyle(new Notification.BigTextStyle().bigText(big));
             manager.notify(data.getString("tag"), data.getInt("id"), b.build());

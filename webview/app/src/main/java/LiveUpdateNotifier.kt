@@ -232,8 +232,8 @@ internal object LiveUpdateNotifier {
             snap.isDone -> NativeLanguage.text(app, "全部項目處理完成")
             snap.isError -> NativeLanguage.text(app, "點擊查看原因與日誌")
             snap.isTerminal -> NativeLanguage.text(app, "工作已結束，點擊查看日誌")
-            raw.isEmpty() || raw.contains("日誌") || raw.contains("日志") -> NativeLanguage.text(app, "處理中")
-            raw.length > 10 -> raw.take(9) + "…"
+            raw.isEmpty() || raw.contains("日誌") || raw.contains("日志") || raw.contains("журнал", ignoreCase = true) -> NativeLanguage.text(app, "處理中")
+            raw.length > (if (NativeLanguage.get() == "ru") 18 else 10) -> raw.take(if (NativeLanguage.get() == "ru") 17 else 9) + "…"
             else -> raw
         }
     }
@@ -523,9 +523,9 @@ internal object LiveUpdateNotifier {
         val appName = NativeLanguage.text(app, snap.appName)
 
         val title = when {
-            snap.isDone -> if (mode.contains("完成")) mode else NativeLanguage.text(app, "${snap.modeLabel}已完成")
-            snap.isError -> if (mode.contains("失敗") || mode.contains("異常") || mode.contains("失败") || mode.contains("异常")) mode else NativeLanguage.text(app, "${snap.modeLabel}發生異常")
-            snap.isTerminal -> if (mode.contains("停止") || mode.contains("取消") || mode.contains("結束") || mode.contains("结束")) mode else NativeLanguage.text(app, "${snap.modeLabel}已結束")
+            snap.isDone -> if (mode.contains("完成") || mode.contains("завершен", true)) mode else NativeLanguage.text(app, "${snap.modeLabel}已完成")
+            snap.isError -> if (mode.contains("失敗") || mode.contains("異常") || mode.contains("失败") || mode.contains("异常") || mode.contains("ошиб", true) || mode.contains("сбой", true)) mode else NativeLanguage.text(app, "${snap.modeLabel}發生異常")
+            snap.isTerminal -> if (mode.contains("停止") || mode.contains("取消") || mode.contains("結束") || mode.contains("结束") || mode.contains("останов", true) || mode.contains("отмен", true) || mode.contains("завершен", true)) mode else NativeLanguage.text(app, "${snap.modeLabel}已結束")
             appName.isNotEmpty() && appName != mode -> "$mode · $appName"
             else -> mode
         }

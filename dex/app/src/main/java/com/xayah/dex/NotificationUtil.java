@@ -792,7 +792,7 @@ public class NotificationUtil extends BaseUtil {
                 byte[] bytes=new byte[17];int count=0,n;
                 while(count<bytes.length&&(n=in.read(bytes,count,bytes.length-count))!=-1)count+=n;
                 String language=new String(bytes,0,count,java.nio.charset.StandardCharsets.US_ASCII).trim();
-                if("zh-Hans".equals(language)||"zh-Hant".equals(language))return language;
+                if("ru".equals(language)||"zh-Hans".equals(language)||"zh-Hant".equals(language))return language;
             }
         }catch(Exception ignored){}finally{if(connection!=null)connection.disconnect();}
         return System.getenv("SPEEDBACKUP_UI_LANGUAGE");
@@ -803,6 +803,23 @@ public class NotificationUtil extends BaseUtil {
     }
     private static String notificationText(String value,String language) {
         if(value==null)return null;
+        if("ru".equals(language)) {
+            return value
+                    .replace("SpeedBackup 工作仍在進行", "SpeedBackup: задача ещё выполняется")
+                    .replace("我的進程鼠掉了，點此接回目前工作", "Процесс остановлен, нажмите для возврата к задаче")
+                    .replace("SpeedBackup 進度", "Прогресс SpeedBackup")
+                    .replace("SpeedBackup 結果", "Результаты SpeedBackup")
+                    .replace("SpeedBackup 錯誤/警告 (", "Ошибки/предупреждения SpeedBackup (")
+                    .replace("SpeedBackup 錯誤", "Ошибки SpeedBackup")
+                    .replace("SpeedBackup 結束提示", "Завершение SpeedBackup")
+                    .replace("SpeedBackup 執行中", "SpeedBackup выполняется")
+                    .replace("排程備份", "Плановый бэкап")
+                    .replace("已略過，條件未達成", "Пропущено: условия не выполнены")
+                    .replace("無法啟動，請檢查是否有工作正在執行", "Не удалось запустить: проверьте активные задачи")
+                    .replace("備份結束", "Резервное копирование завершено")
+                    .replace("恢復結束", "Восстановление завершено")
+                    .replace(" · 剩餘 ", " · Осталось ");
+        }
         boolean simplified=language!=null ? ("zh-Hans".equals(language) || "CN".equalsIgnoreCase(language)) : "CN".equalsIgnoreCase(System.getenv("SCRIPT_LANG"));
         if(!simplified)return value;
         return value

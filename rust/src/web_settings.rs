@@ -402,7 +402,7 @@ pub fn set_user(text: &str, uid: &str) -> io::Result<String> {
 
 pub fn language(text: &str, lang: &str) -> io::Result<String> {
     let code = match lang {
-        "zh-Hant" => "0",
+        "zh-Hant" | "ru" => "0",
         "zh-Hans" => "1",
         _ => return Err(err("invalid language")),
     };

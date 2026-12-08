@@ -102,7 +102,7 @@ fn language_lock(dir:&Path)->io::Result<File> {
 }
 pub(super) fn queue_language(dir:&Path,value:&str)->io::Result<()> {
     let _lock=language_lock(dir)?;
-    if !matches!(value,"zh-Hant"|"zh-Hans"){return Err(err("invalid language"));}
+    if !matches!(value,"ru"|"zh-Hant"|"zh-Hans"){return Err(err("invalid language"));}
     super::super::publish_file::publish_bytes_guarded(value.as_bytes(),&dir.join("pending-language"),Some(0o600),false,&mut ||private(dir)).map(|_|())
 }
 pub(super) fn pending_language()->io::Result<Option<(PathBuf,String,File)>> {
@@ -112,7 +112,7 @@ pub(super) fn pending_language()->io::Result<Option<(PathBuf,String,File)>> {
     let m=match fs::symlink_metadata(&path){Ok(m)=>m,Err(e) if e.kind()==io::ErrorKind::NotFound=>return Ok(None),Err(e)=>return Err(e)};
     if !m.is_file()||m.uid()!=0||m.len()>7{return Err(err("invalid language marker"));}
     let (value,_)=read(&path)?;
-    if !matches!(value.as_str(),"zh-Hant"|"zh-Hans"){return Err(err("invalid pending language"));}
+    if !matches!(value.as_str(),"ru"|"zh-Hant"|"zh-Hans"){return Err(err("invalid pending language"));}
     Ok(Some((path,value,lock)))
 }
 fn rpc_at(dir:&Path,line:&str,limit:usize)->io::Result<String>{
@@ -466,7 +466,7 @@ fn http(mut stream:UiStream,state:Arc<Shared>,host:String,token:String){
         let mut guard=state.guard.lock().unwrap();
         if req.method=="POST"{guard=state.guard_wake.wait_timeout_while(guard,Duration::from_secs(12),|g|g.0&&g.1==(req.body=="1")).unwrap().0;}
         let (active,attached)=*guard;drop(guard);
-        let language=web_language(None).unwrap_or_else(|_|"zh-Hant".into());
+        let language=web_language(None).unwrap_or_else(|_|"ru".into());
         let _=respond_output(&mut stream,&format!("{{\"active\":{active},\"attached\":{attached},\"eventDriven\":true,\"uiLanguage\":{}}}",json(&language)));return;
     }
     if req.method=="POST"&&req.path=="/api/reopen" {

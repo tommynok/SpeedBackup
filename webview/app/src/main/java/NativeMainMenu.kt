@@ -485,9 +485,9 @@ internal fun validateNativeMenu(menu:JSONObject?) {
                 val primaryNet=networkRows.firstOrNull()?.optString("caption").orEmpty()
                 val extraNet=if(networkRows.size>1) networkRows.drop(1).filterNot{
                     val l=it.optString("label").removePrefix("Wi-Fi ").trim()
-                    l=="頻率"||l=="频率"
+                    l=="頻率"||l=="频率"||l=="Частота"
                 } else emptyList()
-                val isWifiNet=primaryNet.contains("Wi-Fi",ignoreCase=true)||primaryNet.contains("WiFi",ignoreCase=true)||primaryNet.contains("乙太",ignoreCase=true)||primaryNet.contains("以太",ignoreCase=true)||primaryNet.contains("有線",ignoreCase=true)||primaryNet.contains("有线",ignoreCase=true)||primaryNet.contains("USB",ignoreCase=true)
+                val isWifiNet=primaryNet.contains("Wi-Fi",ignoreCase=true)||primaryNet.contains("WiFi",ignoreCase=true)||primaryNet.contains("乙太",ignoreCase=true)||primaryNet.contains("以太",ignoreCase=true)||primaryNet.contains("有線",ignoreCase=true)||primaryNet.contains("有线",ignoreCase=true)||primaryNet.contains("USB",ignoreCase=true)||primaryNet.contains("Ethernet",ignoreCase=true)||primaryNet.contains("Провод",ignoreCase=true)
                 val pillFg=if(isWifiNet) (if(isDark)Color(0xFF34D399) else Color(0xFF059669)) else (if(isDark)Color(0xFFFBBF24) else Color(0xFFD97706))
                 val pillBg=pillFg.copy(alpha=if(isDark)0.16f else 0.12f)
                 NativeComponentCard(if(material)"material" else "miuix",cardColor,controlInk,materialContainer=materialContainer,miuixRadius=top.yukonga.miuix.kmp.basic.CardDefaults.CornerRadius){
@@ -535,9 +535,9 @@ internal fun validateNativeMenu(menu:JSONObject?) {
                                             val lbl=row.getString("label").removePrefix("Wi-Fi ")
                                             val cap=row.getString("caption")
                                             val capColor=when{
-                                                cap.contains("非常好")||cap.contains("很好")||cap.contains("良好")||cap.contains("極佳")||cap.contains("极佳") -> if(isDark)Color(0xFF34D399) else Color(0xFF059669)
-                                                cap.contains("一般")||cap.contains("普通") -> if(isDark)Color(0xFFFBBF24) else Color(0xFFD97706)
-                                                cap.contains("弱")||cap.contains("差") -> if(isDark)Color(0xFFF87171) else Color(0xFFDC2626)
+                                                cap.contains("非常好")||cap.contains("很好")||cap.contains("良好")||cap.contains("極佳")||cap.contains("极佳")||cap.contains("Отлично",true)||cap.contains("Хорошо",true) -> if(isDark)Color(0xFF34D399) else Color(0xFF059669)
+                                                cap.contains("一般")||cap.contains("普通")||cap.contains("Средне",true) -> if(isDark)Color(0xFFFBBF24) else Color(0xFFD97706)
+                                                cap.contains("弱")||cap.contains("差")||cap.contains("Слаб",true)||cap.contains("Плох",true) -> if(isDark)Color(0xFFF87171) else Color(0xFFDC2626)
                                                 else -> controlInk
                                             }
                                             Row(Modifier.weight(1f),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
@@ -570,10 +570,10 @@ internal fun validateNativeMenu(menu:JSONObject?) {
                     val headerInset=nativeHeaderInset(material)
                     if(submenuBack!=null){
                         val groupSub=when{
-                            pageTitle.contains("備份")||pageTitle.contains("备份") -> NativeLanguage.text(feedbackContext,"應用、資料與媒體完整封存")
-                            pageTitle.contains("恢復")||pageTitle.contains("恢复") -> NativeLanguage.text(feedbackContext,"從本地或遠端還原應用與設定")
-                            pageTitle.contains("網路")||pageTitle.contains("网络")||pageTitle.contains("連線")||pageTitle.contains("连接") -> NativeLanguage.text(feedbackContext,"管理 SMB 與 WebDAV 遠端連線")
-                            pageTitle.contains("工具") -> NativeLanguage.text(feedbackContext,"壓縮檔完整性檢查與維護功能")
+                            pageTitle.contains("備份")||pageTitle.contains("备份")||pageTitle.contains("бэкап",true)||pageTitle.contains("резерв",true) -> NativeLanguage.text(feedbackContext,"應用、資料與媒體完整封存")
+                            pageTitle.contains("恢復")||pageTitle.contains("恢复")||pageTitle.contains("восстанов",true) -> NativeLanguage.text(feedbackContext,"從本地或遠端還原應用與設定")
+                            pageTitle.contains("網路")||pageTitle.contains("网络")||pageTitle.contains("連線")||pageTitle.contains("连接")||pageTitle.contains("сет",true)||pageTitle.contains("подключ",true) -> NativeLanguage.text(feedbackContext,"管理 SMB 與 WebDAV 遠端連線")
+                            pageTitle.contains("工具")||pageTitle.contains("инструмент",true) -> NativeLanguage.text(feedbackContext,"壓縮檔完整性檢查與維護功能")
                             else -> ""
                         }
                         Column(Modifier.fillMaxWidth().padding(horizontal=headerInset),verticalArrangement=Arrangement.spacedBy(2.dp)){

@@ -68,7 +68,7 @@ public final class WorkGuardService extends Service {
             }
         }
         String language=intent==null?null:intent.getStringExtra("uiLanguage");
-        if(language==null)language=getSharedPreferences(PREFS,0).getString("uiLanguage","zh-Hant");
+        if(language==null)language=getSharedPreferences(PREFS,0).getString("uiLanguage","ru");
         NativeLanguage.set(language);getSharedPreferences(PREFS,0).edit().putString("uiLanguage",NativeLanguage.get()).commit();updateChannel();
         String socket=intent==null?getSharedPreferences(PREFS,0).getString("guardSocket",null):intent.getStringExtra("guardSocket");
         HostLifeline.connect(socket);getSharedPreferences(PREFS,0).edit().putString("guardSocket",socket).apply();
@@ -86,7 +86,7 @@ public final class WorkGuardService extends Service {
                 if(result==null){if(++failures>=3){end();return;}}
                 else{failures=0;if(!result.optBoolean("active",false)){end();return;}
                     String language=result.optString("uiLanguage",NativeLanguage.get());
-                    boolean languageChanged=("zh-Hans".equals(language)||"zh-Hant".equals(language))&&!language.equals(NativeLanguage.get());
+                    boolean languageChanged=("ru".equals(language)||"zh-Hans".equals(language)||"zh-Hant".equals(language))&&!language.equals(NativeLanguage.get());
                     if(languageChanged){NativeLanguage.set(language);getSharedPreferences(PREFS,0).edit().putString("uiLanguage",language).apply();updateChannel();}
                     boolean next=!result.optBoolean("attached",false);if(next!=detached||languageChanged){detached=next;getSystemService(NotificationManager.class).notify(ID,notification());}}
                 boolean events=result!=null&&result.optBoolean("eventDriven",false);

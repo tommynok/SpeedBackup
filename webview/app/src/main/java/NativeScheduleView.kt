@@ -236,7 +236,7 @@ internal fun NativeScheduleView(
                             }
                             BasicText(condSummary, style = ts(12).copy(color = mutedInk))
                             if (lastResult.isNotBlank()) {
-                                BasicText("${t("上次")}：$lastResult", style = ts(11).copy(color = mutedInk.copy(alpha = 0.8f)))
+                                BasicText("${t("上次")}：${t(lastResult)}", style = ts(11).copy(color = mutedInk.copy(alpha = 0.8f)))
                             }
                         }
                         if (material) {

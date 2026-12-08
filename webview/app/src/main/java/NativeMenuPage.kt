@@ -856,7 +856,7 @@ internal class NativeMenuPage(private val session:NativeSession):NativePage {
         }.put("iconKey",if(key=="miuix-monet")"monet" else key)}
         nodes+=controls.button("wallpaper:settings","壁紙"){wallpaper=true;session.emit()}.put("navigation",true).put("iconKey","wallpaper")
         setting("style","介面風格",listOf("miuix" to "Miuix","material" to "Material"))
-        setting("language","介面語言",listOf("zh-Hant" to "繁體中文","zh-Hans" to "简体中文"))
+        setting("language","介面語言",listOf("ru" to "Русский","zh-Hant" to "繁體中文","zh-Hans" to "简体中文"))
         setting("appearance","外觀",listOf("system" to "跟隨系統","light" to "淺色","dark" to "深色","space" to "星空","night" to "夜空"))
         if(session.appearance.values["style"]=="material") {
             setting("material-palette","調色盤風格",NativeMaterialColors.styles.map{it to it})
@@ -994,7 +994,7 @@ internal class NativeMenuPage(private val session:NativeSession):NativePage {
             model.put("picker",it.model().apply{if(optBoolean("filtered")){
                     val settledEmpty=getJSONArray("entries").length()==0 && !optBoolean("loading") && isNull("next") && optString("error").isEmpty()
                     put("title",if(settledEmpty)missingSource.ifEmpty{"此目錄尚無備份"} else "選擇備份資料夾")
-                }}.put("selectionHint",session.catalog.text(if(missingSource.isNotEmpty())"請選擇含有所需資料的資料夾，確認後繼續操作" else if(emptyRestore)"請選擇含有備份資料的資料夾" else "確認後儲存本地備份目錄",session.appearance.values["language"]?:"zh-Hant"))).put("sectionRoute","picker:${it.identity}").put("backRoute",menuBackRoute).put("returnToMenu",false)
+                }}.put("selectionHint",session.catalog.text(if(missingSource.isNotEmpty())"請選擇含有所需資料的資料夾，確認後繼續操作" else if(emptyRestore)"請選擇含有備份資料的資料夾" else "確認後儲存本地備份目錄",session.appearance.values["language"]?:"ru"))).put("sectionRoute","picker:${it.identity}").put("backRoute",menuBackRoute).put("returnToMenu",false)
             return
         }
         if(scheduleOpen && menu.optBoolean("idleMain")){
