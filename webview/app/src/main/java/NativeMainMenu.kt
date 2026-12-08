@@ -767,10 +767,11 @@ internal fun validateNativeMenu(menu:JSONObject?) {
                                         "offline" -> Color(0xFFEF4444)
                                         else -> secondaryInk.copy(alpha=.5f)
                                     }
-                                    Box(Modifier.fillMaxWidth().height(1.dp).background(controlInk.copy(alpha=.08f)))
                                     val connState=connection.optString("state")
+                                    val connInteractive=canSwitchMode||connState!="local"
                                     val connAction=Modifier.combinedClickable(
-                                        enabled=canSwitchMode||connState!="local",
+                                        enabled=connInteractive,
+                                        role=Role.Button,
                                         onLongClickLabel=if(canSwitchMode)NativeLanguage.text(feedbackContext,"選擇備份位置") else null,
                                         onLongClick=if(canSwitchMode)({send("long",connection.getString("id"));Unit}) else null,
                                         onClick={send("click",connection.getString("id"))}
@@ -787,20 +788,33 @@ internal fun validateNativeMenu(menu:JSONObject?) {
                                                     BasicText(item.getString("caption"),style=style(12).copy(color=secondaryInk),maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                                                 }
                                             }else{
-                                                val shortName=item.getString("title").removeSuffix(" daemon").trim()
+                                                val shortName=item.getString("title").removeSuffix(" daemon").removePrefix("Служба ").trim()
                                                 BasicText(shortName,style=style(12,true).copy(color=controlInk),maxLines=1)
                                             }
                                         }
                                     }
-                                    if(connEntries.size==3){
-                                        Row(Modifier.fillMaxWidth().then(connAction).padding(top=3.dp,bottom=1.dp),verticalAlignment=Alignment.CenterVertically){
+                                    val connShape=RoundedCornerShape(12.dp)
+                                    Row(
+                                        Modifier.fillMaxWidth()
+                                            .clip(connShape)
+                                            .background(tileBg)
+                                            .border(1.dp,controlInk.copy(alpha=.08f),connShape)
+                                            .then(connAction)
+                                            .padding(horizontal=12.dp,vertical=9.dp),
+                                        verticalAlignment=Alignment.CenterVertically,
+                                        horizontalArrangement=Arrangement.spacedBy(10.dp)
+                                    ){
+                                        if(connEntries.size==3){
                                             Box(Modifier.weight(1f),contentAlignment=Alignment.CenterStart){connEntryChip(0,connEntries[0])}
-                                            Box(Modifier.padding(horizontal=8.dp),contentAlignment=Alignment.Center){connEntryChip(1,connEntries[1])}
-                                            Box(Modifier.weight(1f),contentAlignment=Alignment.CenterEnd){connEntryChip(2,connEntries[2])}
+                                            connEntryChip(1,connEntries[1])
+                                            connEntryChip(2,connEntries[2])
+                                        }else{
+                                            Row(Modifier.weight(1f),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween){
+                                                connEntries.forEachIndexed{index,item->connEntryChip(index,item)}
+                                            }
                                         }
-                                    }else{
-                                        Row(Modifier.fillMaxWidth().then(connAction).padding(top=3.dp,bottom=1.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween){
-                                            connEntries.forEachIndexed{index,item->connEntryChip(index,item)}
+                                        if(connInteractive){
+                                            NativePreferenceArrow(false,secondaryInk.copy(alpha=.72f))
                                         }
                                     }
                                     for(item in connEntries)if(item.optString("state") !in setOf("local","idle","ready","checking","discovering")){
