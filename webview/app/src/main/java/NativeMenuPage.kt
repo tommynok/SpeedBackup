@@ -532,7 +532,7 @@ internal class NativeMenuPage(private val session:NativeSession):NativePage {
             menu.put("schedule",it)
         }
     }
-    private fun isScheduleLabel(label:String)=label in setOf("排程備份","排程备份","调度备份","定時備份","定时备份")
+    private fun isScheduleLabel(label:String)=label in setOf("排程備份","排程备份","调度备份","定時備份","定时备份","Автобэкап")
     private fun scheduleSummaryText(s:JSONObject?):String {
         if(s==null || !s.optBoolean("enabled"))return "每日定時自動背景備份，不需手動操作"
         val time=s.optString("time","03:00").ifBlank{"03:00"}

@@ -152,10 +152,10 @@ internal fun nativeLogPositionByOffset(chunks:List<NativeLogChunk>, from:Long):P
     return null
 }
 
-private val logNormalSkipRegex = Regex("""(?:無變化|无变化|無更新|无更新|跳過備份|跳过备份|已是最新)""")
-private val logBenignZeroRegex = Regex("""((?:失敗|失败|錯誤|错误|異常|异常|未完成|警告|略過|跳过|跳過)\s*[:：=]?\s*0\b|\b0\s*(?:個|个|項|项|次)?\s*(?:失敗|失败|錯誤|错误|異常|异常|未完成|警告|略過|跳过|跳過)|\b(?:error|errors|err|failed|fail|warnings?|warn|errorRows|lastError|skipped|rc|exit|errno)\s*[:=]\s*(?:0|none|false|null|-)\b|跳過\s*[:：=]\s*\d+|跳过\s*[:：=]\s*\d+|無錯誤|无错误|無異常|无异常|沒有失敗|没有失败|沒有錯誤|没有错误|零失敗|零錯誤)""", RegexOption.IGNORE_CASE)
-private val logHardErrorRegex = Regex("""(\b(?:FATAL|ERROR|FAILED|EXCEPTION|PANIC|SEGFAULT|ABORTED|PERMISSION[\s_]+DENIED|TIMED[\s_]+OUT|BROKEN[\s_]+PIPE|OOM)\b|\b(?:rc|exit|errno)\s*[:=]\s*[1-9]\d*\b|(?:失敗|失败|錯誤|错误|未完成|損毀|损坏)\s*[:：=]\s*[1-9]\d*|備份失敗|备份失败|恢復失敗|恢复失败|上傳失敗|上传失败|下載失敗|下载失败|壓縮失敗|压缩失败|解壓失敗|解压失败|校驗失敗|校验失败|校驗不符|校验不符|連線失敗|连接失败|認證失敗|认证失败|讀取失敗|读取失败|寫入失敗|写入失败|操作失敗|操作失败|執行失敗|执行失败|失敗原因|失败原因|發生錯誤|发生错误|權限不足|权限不足|空間不足|空间不足|無法讀取|无法读取|無法寫入|无法写入|檔案損毀|文件损坏|連線逾時|连接超时|讀取逾時|读取超时|崩潰|崩溃|✕|❌)""", RegexOption.IGNORE_CASE)
-private val logSoftWarnRegex = Regex("""(\b(?:WARN|WARNING)\b|包含\s*keystore|keystore.*(?:閃退|闪退|失敗|失败|遺失|遗失|失效|不完整)|可能閃退|可能闪退|警告|重試中|重试中|重試第|重试第|降級|降级|部分成功|部分失敗|部分失败|略過執行中|跳过运行中|已中斷|已中断|⚠)""", RegexOption.IGNORE_CASE)
+private val logNormalSkipRegex = Regex("""(?:無變化|无变化|無更新|无更新|跳過備份|跳过备份|已是最新|без изменений|обновлений нет|пропуск бэкапа|уже актуальн)""", RegexOption.IGNORE_CASE)
+private val logBenignZeroRegex = Regex("""((?:失敗|失败|錯誤|错误|異常|异常|未完成|警告|略過|跳过|跳過|ошиб(?:ка|ок)|сбо(?:й|ев)|предупреждени[йя]|пропущено)\s*[:：=]?\s*0\b|\b0\s*(?:個|个|項|项|次|шт\.?)?\s*(?:失敗|失败|錯誤|错误|異常|异常|未完成|警告|略過|跳过|跳過|ошиб(?:ка|ок)|сбо(?:й|ев)|предупреждени[йя]|пропущено)|\b(?:error|errors|err|failed|fail|warnings?|warn|errorRows|lastError|skipped|rc|exit|errno)\s*[:=]\s*(?:0|none|false|null|-)\b|(?:跳過|跳过|пропущено)\s*[:：=]?\s*\d+|無錯誤|无错误|無異常|无异常|沒有失敗|没有失败|沒有錯誤|没有错误|零失敗|零錯誤|без ошибок|ошибок нет)""", RegexOption.IGNORE_CASE)
+private val logHardErrorRegex = Regex("""(\b(?:FATAL|ERROR|FAILED|EXCEPTION|PANIC|SEGFAULT|ABORTED|PERMISSION[\s_]+DENIED|TIMED[\s_]+OUT|BROKEN[\s_]+PIPE|OOM)\b|\b(?:rc|exit|errno)\s*[:=]\s*[1-9]\d*\b|(?:失敗|失败|錯誤|错误|未完成|損毀|损坏|ошиб(?:ка|ок)|сбо(?:й|ев)|не завершено|повреждено)\s*[:：=]\s*[1-9]\d*|備份失敗|备份失败|恢復失敗|恢复失败|上傳失敗|上传失败|下載失敗|下载失败|壓縮失敗|压缩失败|解壓失敗|解压失败|校驗失敗|校验失败|校驗不符|校验不符|連線失敗|连接失败|認證失敗|认证失败|讀取失敗|读取失败|寫入失敗|写入失败|操作失敗|操作失败|執行失敗|执行失败|失敗原因|失败原因|發生錯誤|发生错误|權限不足|权限不足|空間不足|空间不足|無法讀取|无法读取|無法寫入|无法写入|檔案損毀|文件损坏|連線逾時|连接超时|讀取逾時|读取超时|崩潰|崩溃|ошибка бэкапа|ошибка восстановления|ошибка выгрузки|ошибка загрузки|ошибка сжатия|ошибка распаковки|ошибка проверки|не удалось подключиться|ошибка авторизации|ошибка чтения|ошибка записи|недостаточно прав|недостаточно места|файл повреждён|тайм-аут|вылет|✕|❌)""", RegexOption.IGNORE_CASE)
+private val logSoftWarnRegex = Regex("""(\b(?:WARN|WARNING)\b|包含\s*keystore|keystore.*(?:閃退|闪退|失敗|失败|遺失|遗失|失效|不完整|вылет|ошибк|утерян|неполн)|可能閃退|可能闪退|может вылетать|警告|внимание|предупреждение|重試中|重试中|重試第|重试第|повтор(?:ная попытка)?|降級|降级|частичный|部分成功|部分失敗|部分失败|частично завершено|略過執行中|跳过运行中|已中斷|已中断|прервано|⚠)""", RegexOption.IGNORE_CASE)
 
 internal fun classifyLogAnomaly(raw:String):Int {
     val trimmed=raw.trim()
@@ -174,14 +174,14 @@ internal fun classifyLogAnomaly(raw:String):Int {
 
 private const val logDividerPrefix = """[ \t]*(?:\[?(?:\d{4}-\d{2}-\d{2}[ T])?\d{2}:\d{2}:\d{2}(?:\.\d+)?\]?[ \t]*)?"""
 private val elapsedLogPattern = Regex(logDividerPrefix +
-    """(_{3,})[ \t]*已[經经]用[時时][：:][ \t]*(?:-?\d{1,3}天)?(?:-?\d{1,2}[時时])?(?:-?\d{1,2}分)?-?\d{1,2}秒[ \t]*(_{3,})[ \t]*""")
+    """(_{3,})[ \t]*(?:已[經经]用[時时]|Прошло времени)[：:][ \t]*(?:-?\d{1,3}(?:天|д\s*))?(?:-?\d{1,2}(?:[時时]|ч\s*))?(?:-?\d{1,2}(?:分|м\s*))?-?\d{1,2}(?:秒|с)[ \t]*(_{3,})[ \t]*""")
 private val plainLogDivider = Regex(logDividerPrefix + """(_{36}|_{39})[ \t]*""")
 
 private class LogDividerRules(val ranges: List<IntRange>)
 
 private fun logDividerRules(line: String): LogDividerRules? {
     if ("___" !in line) return null
-    val match = (if ('已' in line) elapsedLogPattern else plainLogDivider).matchEntire(line) ?: return null
+    val match = (if ('已' in line || "Прошло времени" in line) elapsedLogPattern else plainLogDivider).matchEntire(line) ?: return null
     return LogDividerRules((1 until match.groups.size).map { match.groups[it]!!.range })
 }
 

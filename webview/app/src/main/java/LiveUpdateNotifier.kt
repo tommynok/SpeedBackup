@@ -299,8 +299,8 @@ internal object LiveUpdateNotifier {
         }
         val catKey = when (snap.itemKind) {
             "comms" -> when {
-                snap.appName.contains("通話") || snap.appName.contains("通话") -> "call"
-                snap.appName.contains("聯絡") || snap.appName.contains("联系") -> "contacts"
+                snap.appName.contains("通話") || snap.appName.contains("通话") || snap.appName.contains("вызов", true) || snap.appName.contains("звонк", true) -> "call"
+                snap.appName.contains("聯絡") || snap.appName.contains("联系") || snap.appName.contains("контакт", true) -> "contacts"
                 else -> "sms"
             }
             "media", "wifi", "verify" -> snap.itemKind
