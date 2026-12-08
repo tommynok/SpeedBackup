@@ -72,124 +72,21 @@ internal fun newerApk(release:JSONObject, installed:Int):ApkRelease? {
 }
 
 internal object ApkReleaseFeed {
-    private const val CHECK_COOLDOWN_MS = 30L * 1000L
-    private val lock=Mutex()
-    private val manualChecking=AtomicBoolean(false)
-    @Volatile private var lastCheckedAtMs=0L
     val latest=MutableStateFlow<ApkRelease?>(null)
-    fun needsCheck():Boolean {
-        val last=lastCheckedAtMs
-        return last==0L || SystemClock.elapsedRealtime()-last>=CHECK_COOLDOWN_MS
-    }
-    suspend fun read(context:Context, force:Boolean=false):ApkRelease? = lock.withLock {
-        val prefs = context.getSharedPreferences("apk-release-feed",Context.MODE_PRIVATE)
-        val cachedValid = prefs.getString("release",null)?.let { raw ->
-            runCatching {
-                val info=JSONObject(raw)
-                require(info.has("assets") && info.has("tag_name"))
-                raw
-            }.getOrNull()
-        }
-        if(cachedValid==null && (prefs.contains("release") || prefs.contains("etag"))) {
-            prefs.edit().remove("release").remove("etag").apply()
-        }
-        if(force || needsCheck()) {
-            var request:HttpURLConnection?=null
-            try {
-                val conn = URL("https://api.github.com/repos/$repository/releases/latest").openConnection() as HttpURLConnection
-                request = conn
-                conn.connectTimeout=5000
-                conn.readTimeout=7000
-                conn.setRequestProperty("Accept","application/vnd.github+json")
-                if(cachedValid!=null) {
-                    prefs.getString("etag",null)?.takeIf{it.isNotBlank()}?.let{
-                        conn.setRequestProperty("If-None-Match",it)
-                    }
-                }
-                when(conn.responseCode) {
-                    200 -> {
-                        val body=conn.inputStream.bufferedReader().use { reader ->
-                            val buffer=CharArray(4096)
-                            buildString {
-                                while(true) {
-                                    val count=reader.read(buffer)
-                                    if(count<0)break
-                                    require(length+count<=512*1024)
-                                    append(buffer,0,count)
-                                }
-                            }
-                        }
-                        val info=JSONObject(body)
-                        require(info.has("assets") && info.has("tag_name"))
-                        val edit=prefs.edit().putString("release",body)
-                        val etag=conn.getHeaderField("ETag")?.takeIf{it.isNotBlank()}
-                        if(etag!=null) edit.putString("etag",etag) else edit.remove("etag")
-                        edit.apply()
-                        lastCheckedAtMs=SystemClock.elapsedRealtime()
-                    }
-                    304 -> if(cachedValid!=null) lastCheckedAtMs=SystemClock.elapsedRealtime()
-                }
-            } catch (_:java.io.IOException) {} catch (_:org.json.JSONException) {} catch (_:IllegalArgumentException) {}
-            finally { request?.disconnect() }
-        }
-        val parsed = prefs.getString("release",null)?.let { cached ->
-            try { newerApk(JSONObject(cached), BuildConfig.PROJECT_BUILD) }
-            catch (_: org.json.JSONException) {
-                prefs.edit().remove("release").remove("etag").apply()
-                null
-            }
-        }
-        latest.value = parsed
-        parsed
+    fun needsCheck():Boolean = false
+    suspend fun read(context:Context, force:Boolean=false):ApkRelease? {
+        // Independent fork: never check upstream YAWAsau/SpeedBackup releases.
+        context.getSharedPreferences("apk-release-feed",Context.MODE_PRIVATE)
+            .edit().remove("release").remove("etag").apply()
+        latest.value = null
+        return null
     }
     suspend fun checkNowWithToast(context:Context) {
-        if(!manualChecking.compareAndSet(false,true)) return
-        val app=context.applicationContext
-        try {
-            val found=withContext(Dispatchers.IO) { read(app, force=true) }
-            val msg=if(found!=null) NativeLanguage.text(app,"發現新版本")+" v${found.build}" else NativeLanguage.text(app,"目前已是最新版本")
-            withContext(Dispatchers.Main) {
-                Toast.makeText(app,msg,Toast.LENGTH_SHORT).show()
-            }
-        } finally {
-            manualChecking.set(false)
-        }
+        latest.value = null
     }
 }
 
-@Composable internal fun rememberApkRelease(): ApkRelease? {
-    val app=LocalContext.current.applicationContext
-    val lifecycleOwner=LocalLifecycleOwner.current
-    var trigger by remember { mutableIntStateOf(0) }
-    val release by ApkReleaseFeed.latest.collectAsState()
-
-    DisposableEffect(lifecycleOwner) {
-        val observer=LifecycleEventObserver { _, event ->
-            if(event==Lifecycle.Event.ON_RESUME && ApkReleaseFeed.needsCheck()) {
-                trigger++
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-
-    DisposableEffect(app) {
-        val cm=app.getSystemService(ConnectivityManager::class.java)
-        val main=android.os.Handler(android.os.Looper.getMainLooper())
-        val callback=object:ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network:Network) {
-                if(ApkReleaseFeed.needsCheck()) main.post { trigger++ }
-            }
-        }
-        val registered=cm!=null && runCatching { cm.registerDefaultNetworkCallback(callback) }.isSuccess
-        onDispose { if(registered) runCatching { cm?.unregisterNetworkCallback(callback) } }
-    }
-
-    LaunchedEffect(app, trigger) {
-        withContext(Dispatchers.IO) { ApkReleaseFeed.read(app) }
-    }
-    return release
-}
+@Composable internal fun rememberApkRelease(): ApkRelease? = null
 
 @Composable internal fun ApkReleaseBadge(release:ApkRelease?, onClick:()->Unit) {
     val context=LocalContext.current

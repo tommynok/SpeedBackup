@@ -18,7 +18,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 internal val nativeHomeIconLabels=mapOf(
@@ -201,7 +200,6 @@ internal val nativeHomeIconLabels=mapOf(
                     Regex("""(\d+(?:\.\d+)?)\s*%""").find(v)?.groupValues?.get(1)?.let{"$it%"}
                 }
                 val shortVersion="v${BuildConfig.PROJECT_BUILD}"
-                val updateScope=rememberCoroutineScope()
                 NativeComponentCard(if(material)"material" else "miuix",card,ink,
                     materialContainer=if(material)colors!!.surfaceBright else Color.Unspecified){
                     Column(Modifier.fillMaxWidth().padding(horizontal=18.dp,vertical=16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
@@ -211,7 +209,6 @@ internal val nativeHomeIconLabels=mapOf(
                                 shortVersion,
                                 modifier=Modifier
                                     .clip(RoundedCornerShape(6.dp))
-                                    .clickable { updateScope.launch { ApkReleaseFeed.checkNowWithToast(context) } }
                                     .padding(horizontal=6.dp,vertical=2.dp),
                                 style=nativeTextStyle(color=muted,fontSize=12.sp,fontWeight=FontWeight.Medium,scale=scale).copy(fontFamily=FontFamily.Monospace),
                                 maxLines=1

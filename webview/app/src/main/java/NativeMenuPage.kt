@@ -1225,7 +1225,6 @@ internal class NativeMenuPage(private val session:NativeSession):NativePage {
             nodes+=controls.button("thanks","鳴謝"){legal="thanks";session.emit()}.put("navigation",true).put("iconKey","credits")
             nodes+=controls.button("licenses","開源許可"){loadLicenses();legal="licenses";session.emit()}.put("navigation",true).put("iconKey","licenses")
             nodes+=controls.button("source","檢視原始碼"){session.openLink(projectUrl)}.put("navigation",true).put("iconKey","source")
-            nodes+=controls.button("community","QQ 群組 976613477"){session.openLink(session.catalog.communityUrl)}.put("navigation",true).put("iconKey","community")
         }else if(legal=="daemons"){
             val schedStatus=menu.optJSONObject("schedule")?:scheduleData.takeIf{it.length()>0}
             nodes+=nativeDaemonStatusNodes(controls,health,menu.optBoolean("healthEnabled"),schedStatus){if(healthTransport==null)startHealth() else refreshHealth();if(menu.optBoolean("idleMain")){refreshSchedule();session.emit()}}

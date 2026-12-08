@@ -46,7 +46,14 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Generated version metadata is out of sync.' }
     }
 
-    & pwsh -NoProfile -File (Join-Path $rootDir 'build.ps1') -JavaHome $env:JAVA_HOME -SdkRoot $sdkRoot -Ndk (Join-Path $sdkRoot "ndk/$($config.ndk)") -SigningDir (Join-Path $env:RUNNER_TEMP 'speedbackup-ci-signing')
+    $signingDir = Join-Path $env:RUNNER_TEMP 'speedbackup-ci-signing'
+    if ($env:SPEEDBACKUP_SIGNING_P12_B64 -and $env:SPEEDBACKUP_SIGNING_PASSWORD) {
+        New-Item -ItemType Directory -Path $signingDir -Force | Out-Null
+        [IO.File]::WriteAllBytes((Join-Path $signingDir 'webview-release.p12'), [Convert]::FromBase64String($env:SPEEDBACKUP_SIGNING_P12_B64.Trim()))
+        [IO.File]::WriteAllText((Join-Path $signingDir 'password'), $env:SPEEDBACKUP_SIGNING_PASSWORD.Trim(), [Text.Encoding]::ASCII)
+    }
+
+    & pwsh -NoProfile -File (Join-Path $rootDir 'build.ps1') -JavaHome $env:JAVA_HOME -SdkRoot $sdkRoot -Ndk (Join-Path $sdkRoot "ndk/$($config.ndk)") -SigningDir $signingDir
     if ($LASTEXITCODE -ne 0) { throw 'APK / Dex / Rust build failed.' }
 
     & python (Join-Path $PSScriptRoot 'check_repository.py') package

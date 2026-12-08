@@ -61,7 +61,7 @@ if not key.exists():
  sys.exit(0)
 # Compose dependencies are shrunk with R8; private signing stays outside Gradle.
 os.environ['JAVA_HOME']=str(jdk)
-gradle=[S/'gradlew.bat','-p',S,':app:assembleRelease','--console=plain']
+gradle=[S/'gradlew.bat','-p',S,':app:assembleRelease','--console=plain','--no-daemon']
 if not options.online:
  gradle.append('--offline')
 run(gradle)

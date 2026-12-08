@@ -79,13 +79,29 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-windows-jdk21-${{ hashFiles('dex/**/*.gradle.kts', 'dex/**/*.toml', 'dex/**/gradle-wrapper.properties') }}
+            webview/.gradle
+          key: gradle-windows-jdk21-${{ hashFiles('dex/**/*.gradle.kts', 'dex/**/*.toml', 'dex/**/gradle-wrapper.properties', 'webview/**/*.gradle.kts', 'webview/**/gradle-wrapper.properties') }}
           restore-keys: gradle-windows-jdk21-
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ~/AppData/Local/SpeedBackup/CargoCache
+          key: cargo-windows-${{ hashFiles('rust/Cargo.lock', 'rust-toolchain.toml', 'ci/toolchain.json') }}
+          restore-keys: cargo-windows-
       - name: Build and package checked Android artifacts
+        env:
+          SPEEDBACKUP_SIGNING_P12_B64: ${{ secrets.SPEEDBACKUP_SIGNING_P12_B64 }}
+          SPEEDBACKUP_SIGNING_PASSWORD: ${{ secrets.SPEEDBACKUP_SIGNING_PASSWORD }}
         run: |
           New-Item -ItemType Directory -Path ci-output -Force | Out-Null
           & pwsh -NoProfile -File ./ci/build_android.ps1 *>&1 | Tee-Object -FilePath ci-output/build.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Stop Gradle daemons before cache save
+        if: always()
+        run: |
+          $ErrorActionPreference = 'Continue'
+          if (Test-Path ./dex/gradlew.bat) { & ./dex/gradlew.bat -p dex --stop *> $null }
+          if (Test-Path ./webview/gradlew.bat) { & ./webview/gradlew.bat -p webview --stop *> $null }
+          $global:LASTEXITCODE = 0
       - name: Upload verified Android APK
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
