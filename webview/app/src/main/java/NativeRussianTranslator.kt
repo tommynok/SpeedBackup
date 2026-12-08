@@ -81,16 +81,50 @@ internal class NativeRussianTranslator(context: Context) {
         return sb.toString()
     }
 
+    private fun isWordChar(c: Char): Boolean = c.isLetterOrDigit() && c.code < 0x3400
+
+    private fun replaceWithSpacing(text: String, src: String, dst: String): String {
+        var idx = text.indexOf(src)
+        if (idx < 0) return text
+        val sb = StringBuilder(text.length + 32)
+        var cursor = 0
+        val dstStartsWord = dst.isNotEmpty() && isWordChar(dst.first())
+        val dstEndsWord = dst.isNotEmpty() && isWordChar(dst.last())
+        while (idx >= 0) {
+            sb.append(text, cursor, idx)
+            if (dstStartsWord && sb.isNotEmpty() && isWordChar(sb[sb.length - 1])) {
+                sb.append(' ')
+            }
+            sb.append(dst)
+            val after = idx + src.length
+            if (dstEndsWord && after < text.length && isWordChar(text[after])) {
+                sb.append(' ')
+            }
+            cursor = after
+            idx = text.indexOf(src, cursor)
+        }
+        sb.append(text, cursor, text.length)
+        return sb.toString()
+    }
+
     private fun applyPhrases(input: String, cc: CCHelper): String {
         if (!hasCjk(input)) return input
         var out = cc.s2t(input)
         for ((src, dst) in phrases) {
             if (out.contains(src)) {
-                out = out.replace(src, dst)
+                out = replaceWithSpacing(out, src, dst)
                 if (!hasCjk(out)) break
             }
         }
         return out
+            .replace('：', ':')
+            .replace('，', ',')
+            .replace('；', ';')
+            .replace('（', '(')
+            .replace('）', ')')
+            .replace('、', ',')
+            .replace(Regex(" {2,}"), " ")
+            .trim()
     }
 
     private fun translateLine(line: String, cc: CCHelper, isLog: Boolean, depth: Int): String {
@@ -130,6 +164,21 @@ internal class NativeRussianTranslator(context: Context) {
         exact[value]?.let { return it }
         if (value.indexOf('\n') < 0) {
             return translateLine(value, cc, isLog, 0)
+        }
+        val trimmed = value.trim()
+        if (trimmed.isNotEmpty()) {
+            exact[trimmed]?.let { return it }
+            val trad = cc.s2t(trimmed)
+            if (trad != trimmed) {
+                exact[trad]?.let { return it }
+            }
+            for (rule in patterns) {
+                val m = rule.regex.matchEntire(trimmed)
+                    ?: (if (trad != trimmed) rule.regex.matchEntire(trad) else null)
+                if (m != null) {
+                    return applyReplacement(rule.replacement, m, cc, 0)
+                }
+            }
         }
         val lines = value.split('\n')
         val out = StringBuilder(value.length * 2)

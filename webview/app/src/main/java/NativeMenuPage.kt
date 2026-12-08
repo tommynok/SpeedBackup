@@ -979,7 +979,7 @@ internal class NativeMenuPage(private val session:NativeSession):NativePage {
             if(selected.isEmpty()&&index!=1)null else obj("title" to title,"appRootAuthorization" to (index==1),"rows" to arr(selected.map{r->
                 val key=r.getString("key");val value=r.getString("value")
                 val id=identity(r)
-                obj("label" to when(id){"script-version"->"後端版本";"script-path"->"後端路徑";else->key},"value" to value,"iconKey" to if(id=="os")"android" else id).also { if(id in setOf("model","storage-namespace","uptime","sleep") || value=="未知") it.put("translateValue",true) }
+                obj("label" to when(id){"script-version"->"後端版本";"script-path"->"後端路徑";else->key},"value" to value,"iconKey" to if(id=="os")"android" else id).also { if(id in setOf("model","storage-namespace","uptime","sleep","storage","processor","memory","manager","user","selinux","os") || value=="未知") it.put("translateValue",true) }
             }))
         })
     }

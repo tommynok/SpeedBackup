@@ -144,7 +144,7 @@ fun NativePathPicker(state: JSONObject, foreground: Color, background: Color, ac
     val confirmEnabled=!loading&&(!filtered||selected.isNotEmpty())
     val confirmBg=if(isMaterial)androidx.compose.material3.MaterialTheme.colorScheme.primary else accent
     val confirmFg=if(isMaterial)androidx.compose.material3.MaterialTheme.colorScheme.onPrimary else top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme.onPrimary
-    val hintText=state.optString("selectionHint").ifEmpty{label("已選")+" ${selected.size} "+label("個")}
+    val hintText=state.optString("selectionHint").let{if(it.isNotEmpty())label(it) else label("已選")+" ${selected.size} "+label("個")}
     val hasWallpaper=NativeUserWallpaper.enabled&&NativeUserWallpaper.rendered!=null
     val shellBgModifier=if(hasWallpaper&&pageBackdrop!=null)pageBackdrop else Modifier.background(background)
     val headerInset=nativeHeaderInset(isMaterial)
@@ -304,13 +304,13 @@ fun NativePathPicker(state: JSONObject, foreground: Color, background: Color, ac
                 if(bannerNotice.isNotEmpty()){
                     Box(Modifier.padding(horizontal=nativeListSideMargin,vertical=3.dp)){
                         Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Color(0xFF10B981).copy(alpha=.16f)).padding(horizontal=12.dp,vertical=8.dp)){
-                            BasicText(bannerNotice,style=nativeTextStyle(color=if(isDark)Color(0xFF34D399) else Color(0xFF059669),fontSize=12.sp,fontWeight=FontWeight.Medium),maxLines=2)
+                            BasicText(label(bannerNotice),style=nativeTextStyle(color=if(isDark)Color(0xFF34D399) else Color(0xFF059669),fontSize=12.sp,fontWeight=FontWeight.Medium),maxLines=2)
                         }
                     }
                 }
                 if(state.optString("error").isNotEmpty()) Box(Modifier.padding(horizontal=nativeListSideMargin,vertical=4.dp)){
                     NativeComponentCard(uiStyle,card,surfaceInk){
-                        BasicText(label("無法讀取：")+state.optString("error"),Modifier.fillMaxWidth().padding(14.dp),style=nativeTextStyle(color=surfaceInk,fontSize=13.sp))
+                        BasicText(label("無法讀取：")+label(state.optString("error")),Modifier.fillMaxWidth().padding(14.dp),style=nativeTextStyle(color=surfaceInk,fontSize=13.sp))
                     }
                 }
                 if(!filtered)Box(Modifier.padding(horizontal=nativeListSideMargin,vertical=4.dp)){
