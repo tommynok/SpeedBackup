@@ -589,7 +589,7 @@ internal class NativeConsolePage(private val session:NativeSession):NativePage{
         }
         if(ended){
             footer+=c.button("console:menu","返回主選單"){session.openMainMenu()}.put("primary",true).put("materialPrimary",true)
-            footer+=c.button("console:close","關閉"){session.api.post("close","");session.exit()}
+            footer+=c.button("console:close",if(NativeLanguage.get()=="ru")"關閉頁面" else "關閉"){session.api.post("close","");session.exit()}
         }
         else{
             if(pending.isNotEmpty()&&stop!="stopping")footer+=c.button("console:continue","返回主選單"){val receipt=pending;if(receipt.isNotEmpty()){session.api.post("continue",receipt);pending="";session.emit()}}.put("primary",true).put("materialPrimary",true)

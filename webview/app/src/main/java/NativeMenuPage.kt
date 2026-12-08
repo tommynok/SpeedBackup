@@ -1024,7 +1024,7 @@ internal class NativeMenuPage(private val session:NativeSession):NativePage {
                 nodes+=controls.button("location:protocol-back","返回"){chooseProtocol=false;session.emit()}
                 return@let obj("id" to controls.bind("location:protocol-dialog"){_,_,_->chooseProtocol=false;session.emit()},"nodes" to arr(nodes))
             }
-            val nodes=mutableListOf(controls.node("location:title","heading","備份與恢復位置"))
+            val nodes=mutableListOf(controls.node("location:title","heading",if(NativeLanguage.get()=="ru")"備份位置" else "備份與恢復位置"))
             for((value,label) in listOf("local" to "本地備份","remote" to "遠端備份"))nodes+=controls.button("location:$value",if(!localRestoreParent() && choice.optString("value")==value)"✓ $label" else label){saveLocation(value)}.put("primary",choice.optString("value")==value)
             val destination=choice.optString("destination")
             if(choice.has("destination")){

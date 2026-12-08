@@ -1273,7 +1273,7 @@ internal fun validateNativeMenu(menu:JSONObject?) {
                 ) {
                     androidx.compose.material3.Icon(
                         imageVector = Icons.Rounded.Close,
-                        contentDescription = NativeLanguage.text(feedbackContext, "關閉"),
+                        contentDescription = NativeLanguage.text(feedbackContext, if(NativeLanguage.get()=="ru")"關閉頁面" else "關閉"),
                         tint = controlInk.copy(alpha = 0.62f),
                         modifier = Modifier.size(17.dp)
                     )
