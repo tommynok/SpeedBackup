@@ -32,7 +32,6 @@ internal data class TaskOverlaySnapshot(
     val iconUser: Int = -1,
     val modeLabel: String = "任務執行中",
     val appName: String = "準備中",
-    val appGlyph: String = "S",
     val countText: String = "",
     val stepText: String = "正在執行…",
     val percent: Int = 0,
@@ -644,22 +643,24 @@ class TaskOverlayService : Service() {
         if (rootFrame == null) return
         val previous = lastSnapshot
         lastSnapshot = s
-        val iconChanged = previous.packageName != s.packageName || previous.itemKind != s.itemKind ||
-            previous.iconBase64 != s.iconBase64 || previous.iconUser != s.iconUser
-        if (iconChanged) {
+        val iconOwnerChanged = previous.packageName != s.packageName || previous.itemKind != s.itemKind ||
+            previous.iconUser != s.iconUser
+        val iconSourceChanged = previous.iconBase64 != s.iconBase64
+        if (iconOwnerChanged || iconSourceChanged) {
             iconJob?.cancel()
-            appBitmap = null
             retryIconAt = 0L
         }
-        if (appBitmap == null && iconJob?.isActive != true &&
+        if (iconOwnerChanged) appBitmap = null
+        if ((appBitmap == null || iconSourceChanged) && iconJob?.isActive != true &&
             (s.itemKind == "app" || s.itemKind == "restore_app") && (s.packageName.isNotEmpty() || s.iconBase64.isNotEmpty()) &&
             SystemClock.elapsedRealtime() >= retryIconAt) {
             iconJob = iconScope.launch {
-                appBitmap = withContext(Dispatchers.IO) { resolveAppBitmap(s) }
+                val loaded = withContext(Dispatchers.IO) { resolveAppBitmap(s) }
+                if (loaded != null) appBitmap = loaded
                 retryIconAt = SystemClock.elapsedRealtime() + 1000
                 if (!destroyed && rootFrame != null) {
                     val current = lastSnapshot
-                    (if (expanded) cardIcon else pillIcon).setContent(appBitmap,current.itemKind,current.appGlyph,!expanded)
+                    (if (expanded) cardIcon else pillIcon).setContent(appBitmap,current.itemKind,!expanded)
                 }
             }
         }
@@ -672,7 +673,7 @@ class TaskOverlayService : Service() {
 
         if (!expanded) {
             pillRing.setProgress(pct / 100f, accent)
-            pillIcon.setContent(appBitmap, s.itemKind, s.appGlyph, compact = true)
+            pillIcon.setContent(appBitmap, s.itemKind, compact = true)
             pillApp.text = s.appName
             pillCount.text = s.countText.ifEmpty { "$pct%" }
             pillSpeed.text = s.speedText
@@ -691,7 +692,7 @@ class TaskOverlayService : Service() {
         cardModeBg.setColor(modeBg)
         if (cardMode.background !== cardModeBg) cardMode.background = cardModeBg
         cardPct.text = "$pct%"
-        cardIcon.setContent(appBitmap, s.itemKind, s.appGlyph, compact = false)
+        cardIcon.setContent(appBitmap, s.itemKind, compact = false)
         cardApp.text = s.appName
         cardStep.text = s.stepText
         cardBar.setProgress(pct / 100f, s.isError)
@@ -725,7 +726,6 @@ class TaskOverlayService : Service() {
     private class OverlayIconView(context: Context) : View(context) {
         private var bitmap: Bitmap? = null
         private var kind: String = "app"
-        private var glyph: String = "S"
         private var compact: Boolean = false
         private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
         private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -734,17 +734,12 @@ class TaskOverlayService : Service() {
             strokeJoin = Paint.Join.ROUND
         }
         private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-        private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            textAlign = Paint.Align.CENTER
-            typeface = Typeface.DEFAULT_BOLD
-        }
         private val clipPath = Path()
         private val rect = RectF()
 
-        fun setContent(bmp: Bitmap?, itemKind: String, fallbackGlyph: String, compact: Boolean) {
+        fun setContent(bmp: Bitmap?, itemKind: String, compact: Boolean) {
             bitmap = bmp
             kind = itemKind
-            glyph = fallbackGlyph
             this.compact = compact
             invalidate()
         }
@@ -829,11 +824,13 @@ class TaskOverlayService : Service() {
                     canvas.drawCircle(w * 0.5f, h * 0.70f, w * 0.055f, fillPaint)
                 }
                 else -> {
-                    textPaint.color = fg
-                    textPaint.textSize = w * 0.48f
-                    val fm = textPaint.fontMetrics
-                    val cy = h / 2f - (fm.ascent + fm.descent) / 2f
-                    canvas.drawText(glyph, w / 2f, cy, textPaint)
+                    val spacing = minOf(w, h) * 0.17f
+                    val tile = spacing * 0.72f
+                    for (row in -1..1) for (column in -1..1) {
+                        val left = (w - tile) / 2f + column * spacing
+                        val top = (h - tile) / 2f + row * spacing
+                        canvas.drawRoundRect(left, top, left + tile, top + tile, tile * .18f, tile * .18f, fillPaint)
+                    }
                 }
             }
         }

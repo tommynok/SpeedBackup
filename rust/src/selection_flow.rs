@@ -303,7 +303,7 @@ pub(super) fn save_confirmed(session:&Session,body:&str)->io::Result<()> {
     if !choices.contains(&b'1') && !selected.iter().any(|r|r.enabled){return Err(err("請至少選擇一個項目"));}
     let root=PathBuf::from(std::env::var_os("SPEEDBACKUP_SELECTION_REPORT").ok_or_else(||err("selection report missing"))?);
     let meta=fs::symlink_metadata(&root)?;
-    if !root.is_absolute()||!meta.is_dir()||meta.uid()!=0||meta.mode()&0o777!=0o700||root.canonicalize()?!=root{return Err(err("selection report identity"));}
+    if !root.is_absolute()||!meta.is_dir()||meta.uid()!=0||meta.mode()&0o777!=0o700||!speedbackup_native_rs::host_identity(&root)?{return Err(err("selection report identity"));}
     let receipt:std::borrow::Cow<'_,str>=if session.ssaid_packages.is_some(){selected.iter().filter(|r|r.enabled).map(|r|format!("{}{} {}\n",if r.data_only{"!"}else{""},r.label,r.pkg)).collect::<String>().into()}else if session.selection_kind.as_deref()==Some("remote"){selected.iter().filter(|r|r.enabled).map(|r|format!("{}{}\n",if r.data_only{"!"}else{""},r.label)).collect::<String>().into()}else if is_json_list(&output){export_lines(&selected,session.selection_kind.as_deref().unwrap_or("apps"),false).into()}else{output.as_str().into()};
     if choices != [b'-'; 4] {
         let mut extras = OpenOptions::new().write(true).create(true).truncate(true).mode(0o600)
@@ -821,7 +821,7 @@ pub(super) fn list_data(session:Option<&Session>,kind:Option<&str>)->io::Result<
         return serialize_rows(&current.iter().map(|r|{let mut row=SelectionViewRow::new(r,display_package(r,&packages,kind),kind);row.mark_missing(missing.contains(&r.label));row}).collect::<Vec<_>>());
     };
     let root=PathBuf::from(root);
-    if !root.is_absolute()||root.canonicalize()?!=root{return Err(err("selection report path"));}
+    if !root.is_absolute()||!speedbackup_native_rs::host_identity(&root)?{return Err(err("selection report path"));}
     let meta=fs::symlink_metadata(&root)?;
     if !meta.is_dir()||meta.uid()!=0||meta.mode()&0o777!=0o700{return Err(err("selection report identity"));}
     let old=read(&root.join("old"))?.0;

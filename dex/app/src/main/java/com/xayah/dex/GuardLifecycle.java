@@ -17,6 +17,20 @@ public final class GuardLifecycle {
         return "/data/user/" + hostUser() + "/io.github.yawasau.speedbackup.webview/files" + suffix;
     }
 
+    // No aliasing below the Android-managed prefix. Keep logical paths in run tokens.
+    private static final String OWNER = "/data/user/0/io.github.yawasau.speedbackup.webview/files/";
+    private static final String REAL = "/data/data/io.github.yawasau.speedbackup.webview/files/";
+    static boolean hostIdentity(File f) throws IOException {
+        String path=f.getAbsolutePath(), actual=f.getCanonicalPath();
+        return path.equals(actual) || (path.startsWith(OWNER) && actual.startsWith(REAL)
+                && actual.substring(REAL.length()).equals(path.substring(OWNER.length()))
+                && hostUser()==0 && "/data/data".equals(new File("/data/user/0").getCanonicalPath()));
+    }
+    static boolean hostDirectory(String path,String suffix) throws IOException {
+        String expected=hostFiles(suffix);
+        return path.equals(expected) || (expected.startsWith(OWNER) && path.equals(REAL+expected.substring(OWNER.length()))
+                && hostIdentity(new File(expected)) && new File(path).getCanonicalPath().equals(path));
+    }
     private static File fallbackRun;
     static synchronized String fallbackRunDirectory() {
         try {
@@ -26,7 +40,7 @@ public final class GuardLifecycle {
                     java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"))); }
             catch (FileAlreadyExistsException ignored) { }
             android.system.StructStat stat = android.system.Os.lstat(parent.getPath());
-            if (!parent.getCanonicalFile().equals(parent) || !android.system.OsConstants.S_ISDIR(stat.st_mode)
+            if (!hostIdentity(parent) || !android.system.OsConstants.S_ISDIR(stat.st_mode)
                     || stat.st_uid != 0 || (stat.st_mode & 0077) != 0) throw new IOException("unsafe fallback parent");
             if (fallbackRun == null) {
                 File pending = Files.createTempDirectory(parent.toPath(), ".dex_pending_",
@@ -59,8 +73,8 @@ public final class GuardLifecycle {
         System.out.print(result);System.exit(OperationResult.exitCode(result,"guard-lifecycle"));
     }
     static File runDirectory(File dir) throws Exception {
-        File canonical=dir.getCanonicalFile();
-        if(!canonical.equals(dir.getAbsoluteFile()) || !canonical.isDirectory()
+        File canonical=dir.getAbsoluteFile();
+        if(!hostIdentity(canonical) || !canonical.isDirectory()
                 || !canonical.getName().startsWith(".run_")
                 || !(canonical.getParent().equals(GuardLifecycle.hostFiles("/.r/t")) || canonical.getParent().equals(GuardLifecycle.hostFiles("/.speedbackup_tmp")) || canonical.getParent().equals("/data/local/tmp"))) throw new IOException("run directory");
         android.system.StructStat stat=android.system.Os.lstat(canonical.getPath());
@@ -70,7 +84,7 @@ public final class GuardLifecycle {
     }
     static File child(File run,String raw) throws Exception {
         File f=new File(raw).getAbsoluteFile();
-        if(!f.getParentFile().equals(run) || !f.getCanonicalFile().equals(f))throw new IOException("outside run");
+        if(!f.getParentFile().equals(run) || !hostIdentity(f))throw new IOException("outside run");
         return f;
     }
     // A worker owns only its own shell token maps. Persistent Dex recovery
@@ -83,7 +97,7 @@ public final class GuardLifecycle {
         if (!dir.getName().matches("[1-9][0-9]{0,8}")) throw new IOException("worker index");
         for (File entry : new File[]{pool, dir}) {
             android.system.StructStat stat = android.system.Os.lstat(entry.getPath());
-            if (!entry.getAbsoluteFile().equals(entry.getCanonicalFile())
+            if (!hostIdentity(entry)
                     || !android.system.OsConstants.S_ISDIR(stat.st_mode)
                     || stat.st_uid != android.os.Process.myUid() || (stat.st_mode & 0077) != 0)
                 throw new IOException("worker directory ownership or permissions");

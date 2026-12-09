@@ -6,8 +6,8 @@ _web_dir="${_web_file%/*}"
 [ "$_web_dir" = "$_web_file" ] && _web_dir=.
 _web_dir="$(cd "$_web_dir" 2>/dev/null && pwd -P)" || exit 127
 if [ -z "$_web_dir" ] || [ ! -f "$_web_dir/start.sh" ]; then
-    echo "SpeedBackup: start.sh is missing from this folder."
-    exit 127
+	echo "SpeedBackup: start.sh is missing from this folder."
+	exit 127
 fi
 export SPEEDBACKUP_WEBUI_ONLY=1
 exec /system/bin/sh "$_web_dir/start.sh"

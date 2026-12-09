@@ -11,6 +11,23 @@ fn copy_tail(src:&Path,dst:&Path,limit:u64)->io::Result<()> {
     let m=out.metadata()?;if !m.is_file()||m.nlink()!=1{return Err(io::Error::other("invalid diagnostic destination"));}
     out.set_len(0)?;io::copy(&mut input.take(limit),&mut out)?;Ok(())
 }
+// Never export arbitrary console output (paths, remote credentials or job contents).
+pub(super) fn startup_output(base:&Path,run:&Path)->io::Result<()> {
+    if !speedbackup_native_rs::host_identity(base)? {return Err(io::ErrorKind::InvalidInput.into());}
+    let mut file=regular(&base.join("output.log"))?;
+    let m=file.metadata()?;
+    if m.uid()!=0 || m.nlink()!=1 {return Err(io::ErrorKind::PermissionDenied.into());}
+    file.seek(SeekFrom::Start(m.len().saturating_sub(65536)))?;
+    let mut bytes=Vec::new();
+    file.take(65536).read_to_end(&mut bytes)?;
+    let text=String::from_utf8_lossy(&bytes);
+    let mut out=String::new();
+    for line in text.lines().filter(|s|s.starts_with("SpeedBackup: 暫存目錄初始化失敗 stage=")).take(8){
+        out.push_str(&super::crash_diagnostics::redact(&line.chars().take(1024).collect::<String>()));
+    }
+    if !out.is_empty(){OpenOptions::new().create_new(true).write(true).mode(0o600).open(run.join("startup-output.log"))?.write_all(out.as_bytes())?;}
+    Ok(())
+}
 fn snapshot_base(base:&Path,run:&Path,tag:&str,web:bool){
     if fs::symlink_metadata(base).map_or(true,|m|!m.is_dir()){return;}
     let mut items=vec![("service.log".to_string(),format!("console-{tag}-service.log")),("caller-errors.log".into(),format!("console-{tag}-caller-errors.log"))];
@@ -23,7 +40,7 @@ fn snapshot_base(base:&Path,run:&Path,tag:&str,web:bool){
 pub fn snapshot_command(args:&[String])->i32{
     if args.len()!=2{return 2;}
     let run=Path::new(&args[0]);
-    if !valid_debug_path(run)||run.canonicalize().ok().as_deref()!=Some(run)||!run.is_dir(){return 2;}
+    if !valid_debug_path(run)||!speedbackup_native_rs::host_identity(&run).unwrap_or(false)||!run.is_dir(){return 2;}
     snapshot_base(Path::new(speedbackup_native_rs::host_path!("/.speedbackup/console/active")),run,"current",args[1]==speedbackup_native_rs::host_path!("/.speedbackup/console/active"));
     snapshot_base(Path::new(speedbackup_native_rs::host_path!("/.speedbackup_console/active")),run,"legacy",false);
     let crashes=run.join("crashes");
@@ -128,7 +145,11 @@ pub fn detect_rom() -> String {
         "/system_ext/framework/miui-services.jar",
         "/product/framework/miui-services.jar",
         "/system_ext/framework/miui-framework.jar",
-    ]) || prop_enabled("sys.millet.monitor")
+    ]) || (Path::new("/system/app/miui/miui.apk").is_file()
+        && any_path_exists(&[
+            "/system/app/miuisystem/miuisystem.apk",
+            "/system/priv-app/MiuiSystemUI/MiuiSystemUI.apk",
+        ])) || prop_enabled("sys.millet.monitor")
         || prop_enabled("persist.sys.gz.enable");
     if let Some(v) = prop_nonempty("ro.mi.os.version.name") {
         let clean = v.strip_prefix("OS").unwrap_or(&v);
@@ -346,16 +367,13 @@ fn checked_debug_root(base: &Path) -> io::Result<bool> {
         Err(e) => return Err(e),
     };
     if !m.is_dir() || m.uid()!=0 || (if base == Path::new("/data/speed_debug") {m.mode() & 0o022 != 0} else {m.mode() & 0o7777 != 0o700})
-        || base.canonicalize()? != base {
+        || !speedbackup_native_rs::host_identity(&base)? {
         return Err(io::Error::other("invalid diagnostic directory"));
     }
     if base == Path::new(speedbackup_native_rs::host_path!("/.speedbackup/debug")) {
         let root=Path::new(speedbackup_native_rs::host_path!("/.speedbackup"));
         let m=fs::symlink_metadata(root)?;
-        if !m.is_dir() || m.uid()!=0 || m.mode() & 0o7777 != 0o711
-            || root.canonicalize()? != root {
-            return Err(io::Error::other("invalid runtime root"));
-        }
+        speedbackup_native_rs::check_runtime_root(root,&m,true)?;
     }
     Ok(true)
 }
@@ -409,7 +427,7 @@ pub fn source_path(selection:&str)->io::Result<std::path::PathBuf>{
             Ok(_) => (),
         }
         let f=regular(&path)?;
-        if f.metadata()?.nlink()!=1 || path.canonicalize()?!=path {
+        if f.metadata()?.nlink()!=1 || !speedbackup_native_rs::host_identity(&path)? {
             return Err(io::Error::other("invalid diagnostic archive link"));
         }
         if found.is_some(){return Err(io::Error::other("ambiguous diagnostic archive selection"));}

@@ -122,6 +122,78 @@ fn clear_defer(scope: &Path) {
     let _ = fs::remove_file(scope.join("defer"));
 }
 
+// flock release does not itself generate an inotify event. Recheck only
+// during a contended handoff so the ordinary daemon wait stays event-driven.
+fn wait_console_handoff(base: &Path, plan: &Path, id: &str, timeout: Duration) -> io::Result<bool> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let console = base.join("console/active");
+    let lock_path = console.join("lock");
+    let control = console.join("control");
+    let mut wake = PathWake::new(&[plan, &lock_path, &control]);
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        if fs::read_to_string(plan).ok().as_deref().map(str::trim) != Some(id) {
+            return Ok(false);
+        }
+        let lock = match fs::OpenOptions::new().read(true)
+            .custom_flags(speedbackup_native_rs::O_NOFOLLOW_NATIVE).open(&lock_path)
+        {
+            Ok(lock) => lock,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(true),
+            Err(e) => return Err(e),
+        };
+        if unsafe { flock(lock.as_raw_fd(), 2 | 4) } == 0 {
+            return Ok(true);
+        }
+        let error = io::Error::last_os_error();
+        if !matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) {
+            return Err(error);
+        }
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "console lock still held"));
+        }
+        wake.wait(None, left, true)?;
+    }
+}
+
+#[cfg(test)]
+mod handoff_tests {
+    use super::*;
+
+    #[test]
+    fn detects_unlock_with_holder_still_open() {
+        let root = std::env::temp_dir().join(format!("speedbackup-handoff-{}", std::process::id()));
+        let console = root.join("console/active");
+        fs::create_dir_all(&console).unwrap();
+        let plan = root.join("current");
+        fs::write(&plan, "current-generation").unwrap();
+        let lock = fs::File::create(console.join("lock")).unwrap();
+        assert_eq!(unsafe { flock(lock.as_raw_fd(), 2 | 4) }, 0);
+        assert_eq!(
+            wait_console_handoff(&root, &plan, "stale-generation", Duration::from_millis(40)).unwrap(),
+            false,
+        );
+        assert_eq!(
+            wait_console_handoff(&root, &plan, "current-generation", Duration::from_millis(40))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::TimedOut,
+        );
+        std::thread::scope(|pool| {
+            pool.spawn(|| {
+                std::thread::sleep(Duration::from_millis(50));
+                assert_eq!(unsafe { flock(lock.as_raw_fd(), 8) }, 0);
+            });
+            let started = std::time::Instant::now();
+            assert!(wait_console_handoff(&root, &plan, "current-generation", Duration::from_secs(2)).unwrap());
+            assert!(started.elapsed() < Duration::from_secs(1), "unlock waited for the deadline");
+        });
+        drop(lock);
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
+
 fn launch(base: &Path, plan: &Path) -> io::Result<()> {
     let id = fs::read_to_string(plan)?;
     let id = id.trim();
@@ -139,7 +211,7 @@ fn launch(base: &Path, plan: &Path) -> io::Result<()> {
             return Ok(());
         }
         let today = date(&["+%F"])?;
-        let at = date(&["-d", &format!("{today} {time}:00"), "+%s"])?
+        let at = date(&["-D", "%Y-%m-%d %H:%M:%S", "-d", &format!("{today} {time}:00"), "+%s"])?
             .parse::<i64>()
             .map_err(io::Error::other)?;
         let now = std::time::SystemTime::now()
@@ -208,25 +280,31 @@ fn launch(base: &Path, plan: &Path) -> io::Result<()> {
             clear_defer(&scope);
             fs::write(scope.join("last"), &origin_day)?;
             let due = base.join("schedule-due");
-            let console_lock = base.join("console/active/lock");
             fs::write(&due, id)?;
-            let wait_start = std::time::Instant::now();
-            if let Ok(lock) = fs::File::open(&console_lock) {
-                let mut released = PathWake::new(&[&console_lock]);
-                while unsafe { flock(lock.as_raw_fd(), 6) } != 0
-                    && wait_start.elapsed() < Duration::from_secs(10)
-                {
-                    released.wait(
-                        None,
-                        Duration::from_secs(10).saturating_sub(wait_start.elapsed()),
-                        false,
-                    )?;
+            let handoff = wait_console_handoff(base, plan, id, Duration::from_secs(20));
+            fs::remove_file(&due)?;
+            match handoff {
+                Ok(true) => {}
+                Ok(false) => return Ok(()),
+                Err(e) => {
+                    fs::write(scope.join("launch-error"), format!("stage=console-handoff error={e}\n"))?;
+                    let reason = if e.kind() == io::ErrorKind::TimedOut {
+                        "舊後端尚未釋放，已略過本次排程"
+                    } else {
+                        "排程交接失敗，請查看診斷"
+                    };
+                    report(&scope, &format!("{today} {time} {reason}"));
+                    continue;
                 }
             }
-            fs::remove_file(&due)?;
             if fs::read_to_string(plan)?.trim() != id {
                 return Ok(());
             }
+            let _ = fs::remove_file(scope.join("launch-error"));
+            let launch_log = scope.join("launch.log");
+            use std::os::unix::fs::OpenOptionsExt;
+            let stderr = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600)
+                .custom_flags(speedbackup_native_rs::O_NOFOLLOW_NATIVE).open(&launch_log)?;
             let status = Command::new(base.join("tools/speednative"))
                 .args(["speedscan", "console-service"])
                 .arg(base.join("console/active"))
@@ -236,12 +314,18 @@ fn launch(base: &Path, plan: &Path) -> io::Result<()> {
                     "SPEEDBACKUP_SHARED_CONFIG",
                     base.parent().unwrap().join("backup_settings.json"),
                 )
-                .status()?;
-            if !status.success() {
-                report(
-                    &scope,
-                    &format!("{today} {time} 無法啟動，請檢查是否有工作正在執行"),
-                );
+                .stderr(stderr)
+                .status();
+            match status {
+                Ok(status) if status.success() => { let _ = fs::remove_file(launch_log); }
+                failure => {
+                    let detail = match failure {
+                        Ok(status) => status.to_string(),
+                        Err(error) => error.to_string(),
+                    };
+                    fs::write(scope.join("launch-error"), format!("stage=console-start result={detail}\n"))?;
+                    report(&scope, &format!("{today} {time} 排程後端無法啟動，請查看診斷"));
+                }
             }
             continue;
         }
@@ -250,7 +334,7 @@ fn launch(base: &Path, plan: &Path) -> io::Result<()> {
             at
         } else {
             let tomorrow = date(&["-d", &format!("@{}", now + 86400), "+%F"])?;
-            date(&["-d", &format!("{tomorrow} 00:00:00"), "+%s"])?
+            date(&["-D", "%Y-%m-%d %H:%M:%S", "-d", &format!("{tomorrow} 00:00:00"), "+%s"])?
                 .parse::<i64>()
                 .map_err(io::Error::other)?
                 .max(now + 1)

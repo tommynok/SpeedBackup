@@ -159,7 +159,7 @@ pub(super) fn enabled() -> bool { context().is_some() }
 fn context() -> Option<Context> { CONTEXT.with(|c| c.borrow().clone()) }
 fn private_dir(p: &Path) -> io::Result<()> {
     let m = fs::symlink_metadata(p)?;
-    if !m.is_dir() || m.uid() != 0 || m.mode() & 0o077 != 0 || fs::canonicalize(p)? != p { return Err(invalid()); }
+    if !m.is_dir() || m.uid() != 0 || m.mode() & 0o077 != 0 || !speedbackup_native_rs::host_identity(&p)? { return Err(invalid()); }
     Ok(())
 }
 fn sync_dir(p: &Path) -> io::Result<()> { File::open(p)?.sync_all() }

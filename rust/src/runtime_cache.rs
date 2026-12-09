@@ -7,7 +7,7 @@ const GRACE:Duration=Duration::from_secs(600);
 fn invalid()->io::Error {io::Error::other("cache identity or process visibility unavailable")}
 fn private_dir(path:&Path)->io::Result<()> {
     let m=fs::symlink_metadata(path)?;
-    if !m.is_dir()||m.uid()!=0||m.mode()&0o022!=0||path.canonicalize()?!=path{return Err(invalid());}Ok(())
+    if !m.is_dir()||m.uid()!=0||m.mode()&0o022!=0||!speedbackup_native_rs::host_identity(&path)?{return Err(invalid());}Ok(())
 }
 fn limited(path:&Path,max:u64)->io::Result<Vec<u8>> {
     let mut b=Vec::new();File::open(path)?.take(max+1).read_to_end(&mut b)?;
@@ -71,6 +71,11 @@ fn prune(base:&Path,current:&Path,refs:&[Vec<u8>],now:SystemTime)->io::Result<us
     for entry in fs::read_dir(base)? {
         let entry=entry?;let path=entry.path();let name=entry.file_name();let Some(name)=name.to_str()else{continue};
         if current.starts_with(&path)||refs.iter().any(|r|contains(r,&path)){continue;}
+        if speedbackup_native_rs::owner_alias_active() {
+            let rest=path.strip_prefix(speedbackup_native_rs::OWNER_FILES).map_err(|_|invalid())?;
+            let other=Path::new(speedbackup_native_rs::OWNER_REAL_FILES).join(rest);
+            if current.starts_with(&other)||refs.iter().any(|r|contains(r,&other)){continue;}
+        }
         if hash_name(name) {
             let m=fs::symlink_metadata(&path)?;
             if !m.is_dir()||!old_enough(&m,now){continue;}private_dir(&path)?;
@@ -95,7 +100,7 @@ pub(crate) fn on_start() {
     let mut leased=false;
     if std::env::var("SPEEDBACKUP_CACHE_LEASE_FD").ok().as_deref()==Some("9") {
         std::env::remove_var("SPEEDBACKUP_CACHE_LEASE_FD");
-        if fs::read_link("/proc/self/fd/9").ok().as_deref()==Some(Path::new(lock_path())){unsafe{close(9);}leased=true;}
+        if fs::read_link("/proc/self/fd/9").is_ok_and(|p|speedbackup_native_rs::host_resolved_matches(Path::new(lock_path()),&p)){unsafe{close(9);}leased=true;}
     }
     if !leased {eprintln!("RUNTIME_CACHE_CLEANUP retained reason=no-bootstrap-lease");return;}
     if let Err(e)=collect(){eprintln!("RUNTIME_CACHE_CLEANUP retained reason={e}");}

@@ -56,7 +56,7 @@ final class UidPolicyLock implements AutoCloseable {
             catch(FileAlreadyExistsException ignored){}
         }
         android.system.StructStat stat=android.system.Os.lstat(dir.getPath());
-        if(!dir.getCanonicalFile().equals(dir)||!android.system.OsConstants.S_ISDIR(stat.st_mode)||stat.st_uid!=0||(stat.st_mode&07777)!=mode)
+        if(!(dir.isAbsolute() && GuardLifecycle.hostIdentity(dir))||!android.system.OsConstants.S_ISDIR(stat.st_mode)||stat.st_uid!=0||(stat.st_mode&07777)!=mode)
             throw new IOException("unsafe uid policy directory");
         return dir;
     }
@@ -71,8 +71,8 @@ final class UidPolicyLock implements AutoCloseable {
                 if(!android.system.OsConstants.S_ISDIR(stat.st_mode)||stat.st_uid!=0||(stat.st_mode&0077)!=0)continue;
                 File states=new File(run,".speedbackup_uid_netblock_state");
                 if(Files.exists(states.toPath(),LinkOption.NOFOLLOW_LINKS)) {
-                    if(!states.getCanonicalFile().equals(states)||!states.isDirectory())throw new IOException("unsafe uid state directory");
-                    dirs.add(states);
+                    if(!(states.isAbsolute() && GuardLifecycle.hostIdentity(states))||!states.isDirectory())throw new IOException("unsafe uid state directory");
+                    dirs.add(states.getCanonicalFile());
                 }
             }
         }

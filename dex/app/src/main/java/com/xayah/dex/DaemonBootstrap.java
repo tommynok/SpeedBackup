@@ -36,7 +36,7 @@ final class DaemonBootstrap {
 
     static void requirePrivateSocketParent(File socket) throws Exception {
         File parent = socket.getAbsoluteFile().getParentFile();
-        if (parent == null || !parent.getCanonicalPath().equals(parent.getAbsolutePath()))
+        if (parent == null || !GuardLifecycle.hostIdentity(parent))
             throw new IOException("unsafe socket parent");
         android.system.StructStat st = Os.lstat(parent.getPath());
         if (!android.system.OsConstants.S_ISDIR(st.st_mode) || st.st_uid != android.os.Process.myUid()

@@ -25,7 +25,7 @@ final class GoogleAccountCache {
         try { Files.createDirectory(root.toPath(),PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"))); }
         catch(java.nio.file.FileAlreadyExistsException ignored) { }
         StructStat s=Os.lstat(root.getPath());
-        need(root.getCanonicalFile().equals(root.getAbsoluteFile())&&OsConstants.S_ISDIR(s.st_mode)&&s.st_uid==0&&(s.st_mode&0777)==0700,"account_cache_directory_invalid");
+        need(GuardLifecycle.hostIdentity(root)&&OsConstants.S_ISDIR(s.st_mode)&&s.st_uid==0&&(s.st_mode&0777)==0700,"account_cache_directory_invalid");
     }
     private static String stamp(File file,boolean required) throws Exception {
         StructStat s;

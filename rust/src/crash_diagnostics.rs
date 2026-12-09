@@ -131,8 +131,8 @@ fn capture_with_budget(command:&mut Command,budget:Duration)->io::Result<(String
     let mut child=super::command_lifecycle::OwnedChild::spawn(command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()))?;
     let stdout=child.stdout.take().ok_or_else(||io::Error::other("logcat stdout"))?;
     let stderr=child.stderr.take().ok_or_else(||io::Error::other("logcat stderr"))?;
-    let(tx,rx)=mpsc::channel();std::thread::spawn(move||{let mut bytes=Vec::new();let result=stdout.take(2*1024*1024).read_to_end(&mut bytes);let _=tx.send((result,bytes));});
-    let(etx,erx)=mpsc::channel();std::thread::spawn(move||{let mut bytes=Vec::new();let result=stderr.take(16384).read_to_end(&mut bytes);let _=etx.send((result,bytes));});
+    let(tx,rx)=mpsc::channel();let out_reader=std::thread::spawn(move||{let mut bytes=Vec::new();let result=stdout.take(2*1024*1024).read_to_end(&mut bytes);let _=tx.send((result,bytes));});
+    let(etx,erx)=mpsc::channel();let err_reader=std::thread::spawn(move||{let mut bytes=Vec::new();let result=stderr.take(16384).read_to_end(&mut bytes);let _=etx.send((result,bytes));});
     let deadline=Instant::now()+budget;
     let (read,bytes)=rx.recv_timeout(budget).map_err(|_|io::Error::new(io::ErrorKind::TimedOut,"logcat stdout timeout; capture incomplete"))?;read?;
     let result=match super::command_lifecycle::wait_checked(&mut child,deadline.saturating_duration_since(Instant::now()),||Ok(())) {
@@ -140,7 +140,13 @@ fn capture_with_budget(command:&mut Command,budget:Duration)->io::Result<(String
         Err(e) if e.kind()==io::ErrorKind::TimedOut=>format!("logcat_exit_timeout partial=true inputBytes={}",bytes.len()),
         Err(e)=>return Err(e),
     };
-    let errors=match erx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+    let err_result=erx.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+    // Join only after the bounded read has returned. Never join a blocked pipe.
+    if super::command_lifecycle::translated_arm() {
+        let _=out_reader.join();
+        if err_result.is_ok(){let _=err_reader.join();}
+    }
+    let errors=match err_result {
         Ok((Ok(_),bytes))=>format!("stderrBytes={} stderrCapped={} stderr={:?}",bytes.len(),bytes.len()==16384,redact(&String::from_utf8_lossy(&bytes)).trim()),
         Ok((Err(e),_))=>format!("stderr_unavailable={e}"),
         Err(_)=>"stderr_unavailable=timeout".into(),
@@ -154,7 +160,7 @@ fn write(dir:&Path,name:&str,bytes:&[u8])->io::Result<()> {
 }
 fn collect_from(dir:&Path,tombs:&Path,log:io::Result<(String,String)>,pids:&[u32])->io::Result<()> {
     let meta=fs::symlink_metadata(dir)?;
-    if !meta.is_dir()||meta.uid()!=0||dir.canonicalize()?!=dir{return Err(io::Error::other("invalid crash output directory"));}
+    if !meta.is_dir()||meta.uid()!=0||!speedbackup_native_rs::host_identity(&dir)?{return Err(io::Error::other("invalid crash output directory"));}
     let mut status=format!("collectedEpoch={}\nscope=SpeedBackup Java/native/ANR events in retained logcat windows; related text tombstones from last 24h\nnote=Interleaved ambiguous ANR continuation lines are omitted to avoid unrelated process data; prefer scoped ANR reports.\nlimits=logcat crash and system-main independently, each 2000 records/2MiB/3s; scan 64 tombstones; retain 4 x 256KiB\n",SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs());
     match log {Ok((text,result))=>{let filtered=crash_groups_many(&text,pids);write(dir,"logcat-dex-loader.log",dex_loader_groups(&text).as_bytes())?;let own=text.lines().filter(|line|{let f=line.split_whitespace().collect::<Vec<_>>();f.len()>=6&&f[2].parse::<u32>().is_ok()&&f[3].parse::<u32>().is_ok()&&matches!(f[5].trim_end_matches(':'),"SpeedBackupNative"|"SpeedBackupGuard")}).collect::<Vec<_>>().join("\n");write(dir,"logcat-speedbackup.log",if own.is_empty(){String::new()}else{redact(&own)}.as_bytes())?;status.push_str(&format!("{result} selectedBytes={}\n",filtered.len()));write(dir,"logcat-crash.log",filtered.as_bytes())?;},Err(e)=>{status.push_str(&format!("logcat_unavailable={e}\n"));}}
     let mut candidates=Vec::new();
@@ -250,6 +256,10 @@ fn collect_anr(dir:&Path,source:&Path,status:&mut String) {
 #[path = "target_anr.rs"]
 mod target_anr;
 pub fn collect(dir:&Path)->io::Result<()> {
+    if super::command_lifecycle::translated_arm() {
+        if let Err(e)=target_anr::collect(dir){eprintln!("TARGET_ANR_UNAVAILABLE {e}");}
+        return collect_from(dir,Path::new("/data/tombstones"),bounded_logcat(),&[]);
+    }
     std::thread::scope(|scope| {
         let worker=std::thread::Builder::new().spawn_scoped(scope,||target_anr::collect(dir));
         let result=collect_from(dir,Path::new("/data/tombstones"),bounded_logcat(),&[]);
@@ -267,18 +277,24 @@ pub fn capture_start_failure(reason:&str) {
 fn start_failure_archive(reason:&str)->io::Result<std::path::PathBuf> {
     use std::os::unix::fs::DirBuilderExt;
     let root=Path::new(speedbackup_native_rs::host_path!("/.speedbackup"));
-    let m=fs::symlink_metadata(root)?;
-    if !m.is_dir()||m.uid()!=0||m.mode()&0o7777!=0o711||root.canonicalize()?!=root{return Err(io::Error::other("runtime root identity"));}
+    let m=fs::symlink_metadata(root).map_err(|e|speedbackup_native_rs::host_identity_error(root,None,&e.to_string()))?;
+    speedbackup_native_rs::check_runtime_root(root,&m,true)?;
     let base=root.join("debug");
     if !base.exists(){fs::DirBuilder::new().mode(0o700).create(&base)?;}
     if !super::diagnostic_session::valid_debug_path(&base){return Err(io::Error::other("debug root identity"));}
-    let archive=failure_archive_in(&base,reason,|dir|super::diagnostic_session::snapshot_command(&[dir.to_string_lossy().into_owned(),String::new()]))?;
+    let archive=failure_archive_in(&base,reason,|dir|{
+        let active=Path::new(speedbackup_native_rs::host_path!("/.speedbackup/console/active"));
+        if reason.lines().next()==Some("launcher_home_missing") {
+            if let Err(e)=super::diagnostic_session::startup_output(active,dir){eprintln!("STARTUP_OUTPUT_UNAVAILABLE {e}");}
+        }
+        super::diagnostic_session::snapshot_command(&[dir.to_string_lossy().into_owned(),active.to_string_lossy().into_owned()])
+    })?;
     super::debug_archive::prune_command(&[base.to_string_lossy().into_owned(),"10".into()]);
     Ok(archive)
 }
 /// Independent diagnostic-only entry: no session lock, launch, cancellation or reconnect.
 pub fn startup_command(args:&[String])->i32 {
-    if !(args.len()==1||(args.len()==2&&args[1]=="--stream"))||!matches!(args[0].as_str(),"launcher_timeout"|"launcher_exit_failed"|"launcher_root_unavailable"|"launcher_entry_unregistered"|"native_exit_unexpected"){return 2;}
+    if !(args.len()==1||(args.len()==2&&args[1]=="--stream"))||!matches!(args[0].as_str(),"launcher_home_missing"|"launcher_timeout"|"launcher_exit_failed"|"launcher_root_unavailable"|"launcher_entry_unregistered"|"native_exit_unexpected"){return 2;}
     let exit=std::env::var("SPEEDBACKUP_START_EXIT").ok().and_then(|v|v.parse::<u8>().ok());
     let reason=format!("{}\ncallerExit={exit:?}",args[0]);
     match start_failure_archive(&reason) {
@@ -296,7 +312,7 @@ fn failure_archive_in(base:&Path,reason:&str,snapshot:impl FnOnce(&Path)->i32)->
         let captured=(||->io::Result<()> {
             use std::io::{Seek,SeekFrom};
             let path=Path::new(&raw);let parent=path.parent().ok_or_else(||io::Error::other("stderr parent"))?;
-            if !path.starts_with(speedbackup_native_rs::host_path!("/.speedbackup/console_boot"))||!path.file_name().is_some_and(|v|v.to_string_lossy().starts_with("start-stderr."))||parent.canonicalize()?!=parent{return Err(io::Error::other("stderr scope"));}
+            if !path.starts_with(speedbackup_native_rs::host_path!("/.speedbackup/console_boot"))||!path.file_name().is_some_and(|v|v.to_string_lossy().starts_with("start-stderr."))||!speedbackup_native_rs::host_identity(&parent)?{return Err(io::Error::other("stderr scope"));}
             let m=fs::symlink_metadata(parent)?;if !m.is_dir()||m.uid()!=0||m.mode()&0o077!=0{return Err(io::Error::other("stderr parent identity"));}
             let mut input=OpenOptions::new().read(true).custom_flags(speedbackup_native_rs::O_NOFOLLOW_NATIVE|speedbackup_native_rs::O_NONBLOCK).open(path)?;
             let m=input.metadata()?;if !m.is_file()||m.uid()!=0||m.nlink()!=1||m.mode()&0o077!=0{return Err(io::Error::other("stderr identity"));}

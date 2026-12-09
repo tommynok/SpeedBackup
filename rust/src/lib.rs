@@ -950,3 +950,48 @@ macro_rules! host_path {
         PATH.get_or_init(|| format!("/data/user/{}/io.github.yawasau.speedbackup.webview/files{}", $crate::host_user(), $suffix)).as_str()
     }};
 }
+
+// Only the Android-managed user-0 prefix can be an alias. Never use the
+// canonicalized app directory as a trust anchor: files/ is app-writable.
+pub const OWNER_FILES: &str = "/data/user/0/io.github.yawasau.speedbackup.webview/files";
+pub const OWNER_REAL_FILES: &str = "/data/data/io.github.yawasau.speedbackup.webview/files";
+pub fn host_resolved_matches(path: &Path, actual: &Path) -> bool {
+    let raw = path.as_os_str().as_bytes();
+    let real = actual.as_os_str().as_bytes();
+    if raw == real { return true; }
+    let Some(suffix) = raw.strip_prefix(OWNER_FILES.as_bytes()) else { return false };
+    if (!suffix.is_empty() && !suffix.starts_with(b"/"))
+        || real.strip_prefix(OWNER_REAL_FILES.as_bytes()) != Some(suffix)
+        || host_user() != 0 { return false; }
+    system_alias()
+}
+
+static SYSTEM_ALIAS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+pub fn owner_alias_active() -> bool { SYSTEM_ALIAS.get() == Some(&true) }
+fn system_alias() -> bool {
+    *SYSTEM_ALIAS.get_or_init(|| Path::new("/data/user/0").canonicalize().is_ok_and(|p| p == Path::new("/data/data")))
+}
+
+#[cold]
+pub fn host_identity_error(path: &Path, meta: Option<&fs::Metadata>, why: &str) -> io::Error {
+    let actual = path.canonicalize().map(|p| format!("{p:?}")).unwrap_or_else(|e| format!("unresolved({e})"));
+    let fallback = if meta.is_none() { fs::symlink_metadata(path).ok() } else { None };
+    let details = meta.or(fallback.as_ref()).map(|m| format!("uid={} mode={:04o}",m.uid(),m.mode() & 0o7777))
+        .unwrap_or_else(|| "uid=unknown".into());
+    io::Error::other(format!("{why} expected={path:?} actual={actual} {details}"))
+}
+
+pub fn host_identity(path: &Path) -> io::Result<bool> {
+    let actual = path.canonicalize().map_err(|e| host_identity_error(path,None,&e.to_string()))?;
+    if host_resolved_matches(path,&actual) { return Ok(true); }
+    eprintln!("{}",host_identity_error(path,None,"path identity rejected"));
+    Ok(false)
+}
+
+pub fn check_runtime_root(path: &Path, m: &fs::Metadata, strict_mode: bool) -> io::Result<()> {
+    if !m.is_dir() || m.uid()!=0 || (strict_mode && m.mode() & 0o7777 != 0o711)
+        || !path.canonicalize().is_ok_and(|p| host_resolved_matches(path,&p)) {
+        return Err(host_identity_error(path,Some(m),"runtime root identity"));
+    }
+    Ok(())
+}

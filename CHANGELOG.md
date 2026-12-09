@@ -1,3 +1,9 @@
+## v1498 / APK 101498 · 2026-12-09
+
+- 自 v1468 起的完整盤點與實機結果見 [v1498 更新日誌](RELEASE_NOTES.md#v1498--2026-12-09)。
+- 修復終端區塊跳動、CapCut 等應用反覆喚醒、舊續跑回執，以及預設桌面和輸入法的還原守護。
+- 整合原生串流解碼、來源驗證、權限回執與後端接回；改善 APK 預抓、備份索引、網路診斷及 Android 9 相容路徑。
+
 ## v1233 / App 1.198
 
 - Remove the added per-session disableVerificationForUid API, its active-verifier probe and UID decision branch. Original seven verification settings remain batch-scoped: save/apply once at restore start, restore once at cleanup, now through SettingsProvider instead of shell settings.

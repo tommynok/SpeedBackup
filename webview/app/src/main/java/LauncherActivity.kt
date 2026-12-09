@@ -33,7 +33,14 @@ class LauncherActivity : ComponentActivity() {
         }
     }
     private var diagnosticFile by mutableStateOf<File?>(null)
+    private var pendingDiagnostic by mutableStateOf<LauncherDiagnostics.Attempt?>(null)
+    private var launchGeneration = 0
+    private var shareWhenReady = false
     private fun shareDiagnostic() {
+        if (diagnosticFile == null && pendingDiagnostic != null && !shareWhenReady) {
+            shareWhenReady = true
+            pendingDiagnostic?.failure("launcher_home_missing", 0)
+        }
         val file = diagnosticFile ?: run { android.widget.Toast.makeText(this, NativeLanguage.text(this, "正在準備啟動診斷"), android.widget.Toast.LENGTH_SHORT).show(); return }
         val uri = androidx.core.content.FileProvider.getUriForFile(this, packageName + ".diagnostics", file)
         val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
@@ -226,7 +233,7 @@ class LauncherActivity : ComponentActivity() {
             startupContentInstalled = true
             setContentView(ComposeView(this).apply {
                 setContent {
-                    StartupPage(startupMessage, checking, diagnosticFile != null,
+                    StartupPage(startupMessage, checking, diagnosticFile != null || pendingDiagnostic != null,
                         recoveryConfirmation != null, splashIconBounds, ::launchBackend, ::prepareRecovery, ::shareDiagnostic,
                         { recoveryConfirmation = null }, {
                             val token = recoveryConfirmation
@@ -294,6 +301,10 @@ class LauncherActivity : ComponentActivity() {
         checking = true
         recoveryConfirmation = null
         lastLaunchError = null
+        val generation = ++launchGeneration
+        pendingDiagnostic = null
+        diagnosticFile = null
+        shareWhenReady = false
         handingOff = false
         val apk = applicationInfo.sourceDir
         val release = packageManager.getPackageInfo(packageName, 0).lastUpdateTime.toString()
@@ -301,8 +312,13 @@ class LauncherActivity : ComponentActivity() {
         val lines = java.util.Collections.synchronizedList(ArrayList<String>())
         val attempt = LauncherDiagnostics.attempt(this) { file, failure ->
             runOnUiThread {
-                if (!isFinishing && !isDestroyed) {
+                if (!isFinishing && !isDestroyed && generation == launchGeneration) {
+                    val requested = shareWhenReady
+                    shareWhenReady = false
+                    pendingDiagnostic = null
                     diagnosticFile = file
+                    if (requested && file != null && hasWindowFocus()) shareDiagnostic()
+                    if (requested && file == null) lastLaunchError = failure
                     if (!rootFailureVisible) showRetry(
                         lastLaunchError ?: if (checking) {
                             if (file != null) "啟動仍在等待，診斷已備妥。可先分享診斷；本次啟動結束後才能重試。"
@@ -331,9 +347,9 @@ class LauncherActivity : ComponentActivity() {
                             # Some ROMs append scheduler diagnostics to unzip stdout.
                             # Extract the file itself so only archive bytes reach the JSON parser.
                             (
-                                template_dir="${'$'}(mktemp -d ./config.XXXXXXXX)" || exit 1
+                                template_dir="${'$'}(mktemp -d "${'$'}base/config.XXXXXXXX")" || exit 1
                                 trap 'rm -rf "${'$'}template_dir"' EXIT
-                                unzip -oq "${'$'}apk" assets/backend/backup_settings.json -d "${'$'}template_dir" || exit 1
+                                ${backendUnzip("template_dir", "assets/backend/backup_settings.json", deployed = true)}
                                 template="${'$'}template_dir/assets/backend/backup_settings.json"
                                 [ -f "${'$'}template" ] && [ ! -L "${'$'}template" ] && [ -s "${'$'}template" ] || exit 1
                                 "${'$'}tools/speednative" speedscan conf set-user "${'$'}template" "$hostUser" || exit 1
@@ -400,8 +416,9 @@ class LauncherActivity : ComponentActivity() {
                 // Reopening uses the existing service and keeps its work intact.
                 runOnUiThread {
                     window.decorView.postDelayed({
-                        if (!isFinishing && !isDestroyed) {
+                        if (!isFinishing && !isDestroyed && generation == launchGeneration) {
                             checking = false
+                            if (diagnosticFile == null) pendingDiagnostic = attempt
                             showRetry("後端已啟動。如果首頁尚未顯示，請解鎖裝置後按重試。")
                         }
                     }, 4000)

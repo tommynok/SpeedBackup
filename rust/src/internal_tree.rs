@@ -357,6 +357,28 @@ pub fn quiet_command(args:&[String], require_empty_first:bool)->i32 {
  eprintln!("INTERNAL_QUIET_DONE rc={after} beforeMs={pre_ms} clearMs={clear_ms} afterMs={} stableMs=120",begin.elapsed().as_millis()-pre_ms-clear_ms);
  after
 }
+pub fn frozen_command(args:&[String])->i32 {
+ if args.len()!=4 { return 64; }
+ let uid=match args[1].parse::<u32>() { Ok(v) if v>0 => v, _=>return 64 };
+ if !matches!(args[2].as_str(), "user" | "user_de") { return 64; }
+ let pkg=&args[3];
+ if pkg.is_empty() || !pkg.contains('.') || !pkg.bytes().all(|b| b.is_ascii_alphanumeric() || b==b'.' || b==b'_') { return 64; }
+ let begin=std::time::Instant::now();
+ let before_pids=match crate::procwait::verify_uid_frozen(uid) {
+  Ok(n)=>n,
+  Err(reason)=>{ eprintln!("INTERNAL_FROZEN_FAILED phase=before uid={uid} reason={reason}"); return crate::procwait::LIVE_BEFORE_MUTATION; }
+ };
+ let pre_ms=begin.elapsed().as_millis();
+ let rc=command(args);
+ if rc!=0 { return rc; }
+ let clear_ms=begin.elapsed().as_millis()-pre_ms;
+ let after_pids=match crate::procwait::verify_uid_frozen(uid) {
+  Ok(n)=>n,
+  Err(reason)=>{ eprintln!("INTERNAL_FROZEN_FAILED phase=after uid={uid} reason={reason}"); return crate::procwait::LIVE_BEFORE_MUTATION; }
+ };
+ eprintln!("INTERNAL_FROZEN_DONE ok=true uid={uid} beforePids={before_pids} afterPids={after_pids} beforeMs={pre_ms} clearMs={clear_ms} afterMs={}",begin.elapsed().as_millis()-pre_ms-clear_ms);
+ 0
+}
 pub fn command(args:&[String])->i32 {
  match run(args){Ok(())=>0,Err(e)=>{eprintln!("INTERNAL_TREE_FAILED error={e} partialChangesPossible=true");1}}
 }

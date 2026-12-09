@@ -82,7 +82,7 @@ final class CgroupFreezeUtil {
         File root = new File(RunStateCleanup.scopedTmpDir());
         try {
             android.system.StructStat st = android.system.Os.lstat(root.getPath());
-            if (!root.getCanonicalPath().equals(root.getAbsolutePath()) || st.st_uid != 0
+            if (!GuardLifecycle.hostIdentity(root) || st.st_uid != 0
                     || (st.st_mode & 077) != 0 || !root.isDirectory()) throw new java.io.IOException("invalid run directory");
             java.nio.file.Path marker = new File(root, ".cgroup_freezer_tainted").toPath();
             try (java.nio.channels.FileChannel out = java.nio.channels.FileChannel.open(marker,
@@ -126,7 +126,7 @@ final class CgroupFreezeUtil {
         int token = -1;
         String[] receipt = null;
         for (int attempt = 0; attempt < 2; attempt++) {
-            result = startLocked(userId, pkg, -1, 3000, "timeline");
+            result = startLocked(userId, pkg, -1, 3000, "timeline", false);
             token = OperationResult.token(result, "cgroup-start");
             receipt = OperationResult.read(result, "cgroup-start");
             if (receipt != null && OperationResult.isCompleted(result, "cgroup-start")
@@ -194,11 +194,15 @@ final class CgroupFreezeUtil {
     }
 
     static String start(int userId, String packageName, int explicitPid, int timeoutMs, String owner) {
-        return CgroupLockMetrics.measure(CgroupFreezeUtil.class, "start",
-                () -> startLocked(userId, packageName, explicitPid, timeoutMs, owner));
+        return start(userId, packageName, explicitPid, timeoutMs, owner, false);
     }
 
-    private static String startLocked(int userId, String packageName, int explicitPid, int timeoutMs, String owner) {
+    static String start(int userId, String packageName, int explicitPid, int timeoutMs, String owner, boolean protectWrites) {
+        return CgroupLockMetrics.measure(CgroupFreezeUtil.class, "start",
+                () -> startLocked(userId, packageName, explicitPid, timeoutMs, owner, protectWrites));
+    }
+
+    private static String startLocked(int userId, String packageName, int explicitPid, int timeoutMs, String owner, boolean protectWrites) {
         long startMs = System.currentTimeMillis();
         String pkg = safePackage(packageName);
         int safeTimeoutMs = clamp(timeoutMs, 100, 5000, 1500);
@@ -282,7 +286,7 @@ final class CgroupFreezeUtil {
         if (selectedPid > 0 && pids.isEmpty()) {
             out.append("CGROUP_FREEZE_START_UNAVAILABLE reason=no_alive_pid available=false\n");
             // A vanished event PID does not prove the whole package is absent.
-            return out.toString() + startLocked(userId, pkg, -1, safeTimeoutMs, safeOwner);
+            return out.toString() + startLocked(userId, pkg, -1, safeTimeoutMs, safeOwner, protectWrites);
         }
 
         FreezeSession session = new FreezeSession();
@@ -290,6 +294,7 @@ final class CgroupFreezeUtil {
         session.userId = userId;
         session.packageName = pkg;
         session.owner = safeOwner;
+        session.uidGuardRequested = protectWrites && "restore_app_scope".equals(safeOwner);
         session.startedAt = System.currentTimeMillis();
         int checked = 0;
         int skipped = 0;
@@ -752,8 +757,12 @@ final class CgroupFreezeUtil {
                                 && path.endsWith("/speedbackup_frozen_" + pid + "/cgroup.procs")
                                 && process.equals(prior.processName)) { owned = prior; break; }
                     }
-                    if (owned != null) entries.add(owned);
-                    else out.append("CGROUP_FREEZE_PRIMARY_REFRESH_UNOWNED pid=").append(pid)
+                    if (owned != null) {
+                        // The journal path is the original group. Native supplies the current
+                        // managed group only after matching the live process identity.
+                        owned.v1ManagedProcs = path;
+                        entries.add(owned);
+                    } else out.append("CGROUP_FREEZE_PRIMARY_REFRESH_UNOWNED pid=").append(pid)
                             .append(" reason=missing_original_journal mutation=false\n");
                     continue;
                 }
@@ -1496,13 +1505,39 @@ final class CgroupFreezeUtil {
         } catch (Exception e) { return -1; }
     }
 
+    private static boolean isOwnedV1PidFrozen(FreezeEntry entry) {
+        String group = "/speedbackup_frozen_" + entry.pid;
+        if (entry.v1ManagedProcs == null || !entry.v1ManagedProcs.endsWith(group + "/cgroup.procs")) return false;
+        try {
+            File procs = new File(entry.v1ManagedProcs);
+            if (!entry.v1ManagedProcs.equals(procs.getCanonicalPath())) return false;
+            String pid = Integer.toString(entry.pid);
+            if (!java.util.Arrays.asList(readFileTrim(procs, 4096).split("\\s+")).contains(pid)) return false;
+            if (!"FROZEN".equals(readFileTrim(new File(procs.getParentFile(), "freezer.state"), 64))) return false;
+            String cgroup = readFileTrim(new File("/proc/" + pid + "/cgroup"), 16384);
+            for (String row : cgroup.split("\\n")) {
+                String[] fields = row.split(":", 3);
+                if (fields.length == 3 && group.equals(fields[2])
+                        && java.util.Arrays.asList(fields[1].split(",")).contains("freezer")) {
+                    return procStartTime(entry.pid) == entry.procStartTime && readStatusUid(entry.pid) == entry.uid;
+                }
+            }
+        } catch (Exception unavailable) {
+            return false;
+        }
+        return false;
+    }
+
     static synchronized boolean isOwnedPidFrozen(int user, String pkg, int pid) {
         for (FreezeSession session : SESSIONS.values()) {
             if (session.userId != user || !pkg.equals(session.packageName)) continue;
             for (FreezeEntry entry : session.entries) {
                 if (entry.pid != pid || entry.procStartTime <= 0 || entry.procStartTime != procStartTime(pid)) continue;
                 if (readStatusUid(pid) != entry.uid || !isLivePackageProcess(pid, entry.uid, readProcCmdline(pid), pkg)) continue;
-                if (isV1FreezerPath(entry.path)) return false; // Let native revalidate v1 membership.
+                if (isV1FreezerPath(entry.path)) {
+                    if (isOwnedV1PidFrozen(entry)) return true;
+                    continue;
+                }
                 try {
                     String members = readFileTrim(new File(new File(entry.path).getParentFile(), "cgroup.procs"), 65536);
                     boolean present = false;
@@ -2794,6 +2829,7 @@ final class CgroupFreezeUtil {
         int uid;
         String processName;
         String path;
+        String v1ManagedProcs;
         boolean keptFrozen;
         boolean sawThaw; // Per-release evidence only, never authorizes a new PID.
         String originalFreeze;

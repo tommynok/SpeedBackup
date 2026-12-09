@@ -15,21 +15,53 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class AppOpsCompat {
     private static final ConcurrentHashMap<Integer, Integer> DEFAULT_MODES = new ConcurrentHashMap<>();
+    private static boolean isBrokenFilteredUidQuery(Throwable error) {
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            String message = cause.getMessage();
+            if (cause instanceof NullPointerException && message != null
+                    && message.contains("android.util.SparseIntArray.indexOfKey(int)")) {
+                return true;
+            }
+            if (cause.getCause() == cause) break;
+        }
+        return false;
+    }
+
+    private static final class PackageModeCapabilities {
+        static final boolean HAS_UNSAFE_RAW_CHECK = hasRawCheck("unsafeCheckOpRawNoThrow");
+        static final boolean HAS_RAW_CHECK = HAS_UNSAFE_RAW_CHECK || hasRawCheck("checkOpRawNoThrow");
+
+        private static boolean hasRawCheck(String name) {
+            try {
+                Class<?> manager = Class.forName("android.app.AppOpsManager");
+                manager.getDeclaredMethod(name, int.class, int.class, String.class);
+                return true;
+            } catch (NoSuchMethodException absent) {
+                return false;
+            } catch (ClassNotFoundException | LinkageError | SecurityException unavailable) {
+                return true; // An inspection failure does not establish a legacy API.
+            }
+        }
+    }
 
     /** Framework defaults are static for this process; no per-call shell query. */
     public static Integer tryGetDefaultMode(int op) {
         Integer cached = DEFAULT_MODES.get(op);
         if (cached != null) return cached == Integer.MIN_VALUE ? null : cached;
-        try {
-            Class<?> manager = HiddenApiReflection.classForNameCached("android.app.AppOpsManager");
-            int switchOp = (Integer) HiddenApiReflection.invokeFlexible(manager, "opToSwitch", op);
-            Integer mode = (Integer) HiddenApiReflection.invokeFlexible(manager, "opToDefaultMode", switchOp);
-            DEFAULT_MODES.put(op, mode);
-            return mode;
-        } catch (Throwable ignored) {
-            DEFAULT_MODES.put(op, Integer.MIN_VALUE);
-            return null;
-        }
+        int mode = DEFAULT_MODES.computeIfAbsent(op, code -> {
+            try {
+                Class<?> manager = HiddenApiReflection.classForNameCached("android.app.AppOpsManager");
+                int switchOp = (Integer) HiddenApiReflection.invokeFlexible(manager, "opToSwitch", code);
+                return (Integer) HiddenApiReflection.invokeFlexible(manager, "opToDefaultMode", switchOp);
+            } catch (Throwable ignored) {
+                return Integer.MIN_VALUE;
+            }
+        });
+        return mode == Integer.MIN_VALUE ? null : mode;
+    }
+
+    public static boolean hasUnsafeRawCheck() {
+        return PackageModeCapabilities.HAS_UNSAFE_RAW_CHECK;
     }
 
     private AppOpsCompat() {
@@ -107,19 +139,40 @@ public final class AppOpsCompat {
      * truth for the package entry; absence of an entry means MODE_DEFAULT.
      */
     public static Integer tryGetPackageModeRaw(AppOpsManagerHidden appOpsManager, int op, int uid, String packageName) {
+        return tryGetPackageModeRaw(appOpsManager, op, uid, packageName, false, AppOpsManagerHidden.MODE_DEFAULT);
+    }
+
+    public static Integer tryGetAppStatePackageMode(AppOpsManagerHidden appOpsManager, int op, int uid, String packageName) {
+        return tryGetPackageModeRaw(appOpsManager, op, uid, packageName,
+                !PackageModeCapabilities.HAS_RAW_CHECK, AppOpsManagerHidden.MODE_DEFAULT);
+    }
+
+    public static Integer tryGetExplicitPackageMode(AppOpsManagerHidden appOpsManager, int op, int uid,
+                                                    String packageName) {
+        return tryGetPackageModeRaw(appOpsManager, op, uid, packageName, false, null);
+    }
+
+    public static Integer tryGetPackageModeOrFrameworkDefault(AppOpsManagerHidden appOpsManager, int op, int uid,
+                                                               String packageName) {
+        return tryGetPackageModeRaw(appOpsManager, op, uid, packageName, true, null);
+    }
+
+    private static Integer tryGetPackageModeRaw(AppOpsManagerHidden appOpsManager, int op, int uid,
+                                                String packageName, boolean useFrameworkDefault, Integer absentMode) {
         try {
             List<AppOpsManagerHidden.PackageOps> packages =
                     appOpsManager.getOpsForPackage(uid, packageName, new int[]{op});
-            if (packages == null || packages.isEmpty()) {
-                return AppOpsManagerHidden.MODE_DEFAULT;
-            }
-            for (AppOpsManagerHidden.PackageOps packageOps : packages) {
-                if (packageOps == null || packageOps.getOps() == null) continue;
-                for (AppOpsManagerHidden.OpEntry entry : packageOps.getOps()) {
-                    if (entry != null && entry.getOp() == op) return entry.getMode();
+            if (packages != null) {
+                for (AppOpsManagerHidden.PackageOps packageOps : packages) {
+                    if (packageOps == null || packageOps.getOps() == null) continue;
+                    for (AppOpsManagerHidden.OpEntry entry : packageOps.getOps()) {
+                        if (entry != null && entry.getOp() == op) return entry.getMode();
+                    }
                 }
             }
-            return AppOpsManagerHidden.MODE_DEFAULT;
+            // Frameworks without a raw check can omit their default-valued package rows.
+            if (useFrameworkDefault) return tryGetDefaultMode(op);
+            return absentMode;
         } catch (Throwable ignored) {
             return null;
         }
@@ -146,12 +199,21 @@ public final class AppOpsCompat {
         // not AppOpsManager.getUidMode. Keep the vendor signatures above, then
         // use the same service query as `cmd appops get --uid`.
         try {
-            Class<?> managerClass = Class.forName("android.app.AppOpsManager");
+            Class<?> managerClass = HiddenApiReflection.classForNameCached("android.app.AppOpsManager");
             int switchOp = (Integer) HiddenApiReflection.invokeFlexible(managerClass, "opToSwitch", op);
             java.lang.reflect.Field serviceField = managerClass.getDeclaredField("mService");
             serviceField.setAccessible(true);
             Object service = serviceField.get(appOpsManager);
-            Object value = HiddenApiReflection.invokeFlexible(service, "getUidOps", uid, new int[]{switchOp});
+            Object value;
+            try {
+                value = HiddenApiReflection.invokeFlexible(service, "getUidOps", uid, new int[]{switchOp});
+            } catch (Exception error) {
+                // Legacy AppOpsService may have a UID state without any UID
+                // overrides. Its filtered collectOps dereferences that null
+                // map; it is equivalent to a successful empty UID query.
+                if (!isBrokenFilteredUidQuery(error)) throw error;
+                return tryGetDefaultMode(op);
+            }
             if (value != null && !(value instanceof List<?>)) {
                 throw new IllegalStateException("Unexpected getUidOps result");
             }
@@ -169,7 +231,7 @@ public final class AppOpsCompat {
             }
             // A successful empty query means the op's framework default, which
             // is NOT necessarily MODE_DEFAULT (3). A failed query remains null.
-            return (Integer) HiddenApiReflection.invokeFlexible(managerClass, "opToDefaultMode", switchOp);
+            return tryGetDefaultMode(op);
         } catch (Throwable error) {
             CompatDebug.throwable("UID raw mode unavailable: getUidMode/getUidOps op=" + op, error);
         }
@@ -205,16 +267,13 @@ public final class AppOpsCompat {
         setUidMode(appOpsManager, op, uid, mode, resolver);
     }
 
-    public static void clearPackageMode(AppOpsManagerHidden appOpsManager, int op, int uid, String packageName) {
-        setPackageModeIfNeeded(appOpsManager, op, uid, packageName, AppOpsManagerHidden.MODE_DEFAULT);
-    }
-
     public static void setRuntimePermissionUidMode(AppOpsManagerHidden appOpsManager, int op, int uid, int mode,
+                                                   int packageDefault,
                                                    String packageName, OpNameResolver resolver) throws Exception {
         // Runtime/privacy-backed ops must be authoritative at uid scope. Always clear
         // stale package mode first to avoid package+uid double state pollution.
         try {
-            clearPackageMode(appOpsManager, op, uid, packageName);
+            setPackageModeIfNeeded(appOpsManager, op, uid, packageName, packageDefault);
         } catch (Throwable throwable) {
             CompatDebug.throwable("clear package mode before runtime uid op", throwable);
         }

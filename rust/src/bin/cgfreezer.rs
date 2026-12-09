@@ -3256,7 +3256,7 @@ const ENOSYS: i32 = 38;
 /// failure point rather than read from process-global errno afterward,
 /// since intervening safe Rust calls (fs::read, etc.) can silently
 /// overwrite the C-style errno the caller would otherwise try to inspect.
-fn signal_pid_user_checked(pid: i32, user_id: i32, sig: i32) -> (i32, &'static str, i32, i32) {
+fn signal_pid_user_checked(pid: i32, user_id: i32, sig: i32, expected: Option<(u64, i32)>) -> (i32, &'static str, i32, i32) {
     if pid <= 0 {
         return (-1, "none", -1, EINVAL);
     }
@@ -3267,6 +3267,9 @@ fn signal_pid_user_checked(pid: i32, user_id: i32, sig: i32) -> (i32, &'static s
     let uid = parse_status_uid_c(pid);
     if uid < 0 {
         return (-1, "none", -1, ESRCH);
+    }
+    if expected.is_some_and(|identity| (start, uid) != identity) {
+        return (-1, "none", uid, ESTALE);
     }
     if user_id >= 0 && user_id_from_uid_rs(uid as u32) != user_id {
         return (-1, "none", uid, 1 /*EPERM*/);
@@ -3307,7 +3310,23 @@ fn cmd_kill_pid_list(user: i32, target: &str, sig: i32) -> i32 {
         println!("CGFREEZER_KILL_PID_LIST_DONE ok=false user={} checked=0 killed=0 failed=0 skipped=0 reason=empty elapsedMs={}", user, monotonic_ms(&st));
         return 64;
     }
-    let pids = read_pid_targets(target);
+    let pids = if target.contains(':') {
+        let parsed: Option<Vec<_>> = target.split(',').map(|entry| {
+            let (pid, rest) = entry.split_once(':')?;
+            let (birth, uid) = rest.split_once(':')?;
+            let pid: i32 = pid.parse().ok()?;
+            let birth: u64 = birth.parse().ok()?;
+            let uid: i32 = uid.parse().ok()?;
+            (pid > 0 && birth > 0 && uid >= 0 && user_id_from_uid_rs(uid as u32) == user)
+                .then_some((pid, Some((birth, uid))))
+        }).collect();
+        let Some(mut parsed) = parsed else { return 64 };
+        parsed.sort_unstable();
+        parsed.dedup();
+        parsed
+    } else {
+        read_pid_targets(target).into_iter().map(|pid| (pid, None)).collect()
+    };
     let sig = if sig <= 0 || sig > 64 {
         9 /* SIGKILL */
     } else {
@@ -3323,7 +3342,7 @@ fn cmd_kill_pid_list(user: i32, target: &str, sig: i32) -> i32 {
     let mut killed = 0u64;
     let mut failed = 0u64;
     let mut skipped = 0u64;
-    for pid in pids {
+    for (pid, birth) in pids {
         let cmd = if pid > 0 {
             read_cmdline_c(pid, 512).unwrap_or_default()
         } else {
@@ -3338,8 +3357,8 @@ fn cmd_kill_pid_list(user: i32, target: &str, sig: i32) -> i32 {
             continue;
         }
         checked += 1;
-        let (rc, method, uid, e) = signal_pid_user_checked(pid, user, sig);
-        let ok = rc == 0 || e == ESRCH;
+        let (rc, method, uid, e) = signal_pid_user_checked(pid, user, sig, birth);
+        let ok = rc == 0 || e == ESRCH || (birth.is_some() && e == ESTALE);
         if ok {
             killed += 1;
         } else {
@@ -4713,7 +4732,7 @@ fn handle_parent(line: &str, stats: &DaemonStats, socket: &str) -> Option<(bool,
     // argv[0]; trailing tokens do not force the command into worker dispatch.
     let cmd = daemon_ascii_fields(line, 1).into_iter().next()?;
     match cmd {
-        "SCOPE_OBSERVER_EVENT"|"SCOPE_PID_COVERED"|"SCOPE_PROCESS_DIED"|"SCOPE_BEGIN"|"SCOPE_END"|"ATTEMPT_STATUS"|"ATTEMPT_BEGIN"|"ATTEMPT_FINISH"|"ATTEMPT_ABORT"=>{
+        "SCOPE_OBSERVER_EVENT"|"SCOPE_PID_COVERED"|"SCOPE_PROCESS_DIED"|"SCOPE_BEGIN"|"SCOPE_END"|"ATTEMPT_STATUS"|"ATTEMPT_WRITER"|"ATTEMPT_BEGIN"|"ATTEMPT_FINISH"|"ATTEMPT_ABORT"=>{
             let busy=stats.children.iter().any(|w|w.command.starts_with("FREEZE")||w.command.starts_with("THAW"));
             Some((false,backup_scope::request(line,busy)))
         }
@@ -4949,6 +4968,11 @@ fn cmd_daemon(socket_path: &str) -> i32 {
                 cgroup_lease::block(&format!("uid_guard_failed_service_{:?}_errno{}", e.kind(), e.raw_os_error().unwrap_or(0)));
             }
         }
+        if cgroup_lease::blocked() {
+            if let Err(e) = backup_scope::abort_writers() {
+                cgfreezer_stderr(format_args!("CGFREEZER_RESTORE_WRITER_ABORT_FAILED error={e}"));
+            }
+        }
         if lease_owner_check.elapsed() >= Duration::from_secs(1) {
             lease_owner_check=Instant::now();
             if cgroup_lease::owner_gone() {
@@ -5169,7 +5193,7 @@ fn cmd_daemon(socket_path: &str) -> i32 {
     }
     let _ = fs::remove_file(socket_path);
     daemon_stop_children_bounded(&mut stats);
-    let parent_clean = backup_scope::release_all().is_ok();
+    let parent_clean = backup_scope::abort_writers().is_ok() && backup_scope::release_all().is_ok();
     let clean = stats.active_children() == 0 && cgroup_lease::recover(None,false).is_ok() && parent_clean;
     println!("CGFREEZER_DAEMON_DONE ok={} socket={} requests={} directRequests={} workerRequests={} activeChildren={} cleanupVerified={}", clean, shell_sanitize(socket_path), stats.requests, stats.direct, stats.worker, stats.active_children(), clean);
     if clean {

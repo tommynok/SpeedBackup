@@ -176,6 +176,16 @@ object WebDavUtil {
         System.err.println(line)
     }
 
+    private fun logTransferSocket(id: String, direction: String, socket: Socket) {
+        if (System.getenv("WEBDAV_DAEMON_INFO_LOG").isNullOrEmpty()) return
+        runCatching {
+            infoLog("TCP_CONNECTION id=$id protocol=webdav direction=$direction timeMs=${System.currentTimeMillis()} " +
+                "local=[${socket.localAddress.hostAddress}]:${socket.localPort} " +
+                "peer=[${socket.inetAddress.hostAddress}]:${socket.port} " +
+                "receiveBufferBytes=${socket.receiveBufferSize}")
+        }
+    }
+
     private fun envLong(name: String, defaultValue: Long, minValue: Long, maxValue: Long): Long {
         val raw = System.getenv(name)?.trim()?.toLongOrNull() ?: return defaultValue
         if (raw == 0L) return 0L
@@ -228,6 +238,7 @@ object WebDavUtil {
         private val serverKind: String,
         private val targetRel: String,
         private val postBodyTimeoutMs: Int,
+        private val diagnosticId: String,
     ) {
         private val tag = "wdavstream-" + streamLogSeq.incrementAndGet()
         private val heartbeatMs = streamHeartbeatMs()
@@ -261,6 +272,7 @@ object WebDavUtil {
             attachedNs = System.nanoTime()
             sourceIp = runCatching { socket.localAddress.hostAddress }.getOrNull()
             activeSocket.set(socket)
+            logTransferSocket(diagnosticId.ifEmpty { tag }, "upload", socket)
         }
 
         fun wrap(source: InputStream): InputStream {
@@ -830,8 +842,8 @@ object WebDavUtil {
             "putstdinchunkedrel" -> if (expectExtra(1, "relPath")) httpCode = safe {
                 put(user, pass, relUrl(), input, contentLength = null, chunked = true).also { if (it in 200..299) invalidateListCache() }
             }
-            "putstdinmanagedrel" -> if (expectExtra(3, "relPath<TAB>mode<TAB>parentMode")) httpCode = safe {
-                putStdinManagedRel(user, pass, url, extra1(), extra2(), extra3(), input) { receipt -> respBody = receipt.toByteArray(StandardCharsets.UTF_8) }
+            "putstdinmanagedrel" -> if (expectExtraRange(3, 4, "relPath<TAB>mode<TAB>parentMode [diagnosticId]")) httpCode = safe {
+                putStdinManagedRel(user, pass, url, extra1(), extra2(), extra3(), input, extraParts.getOrElse(3) { "" }) { receipt -> respBody = receipt.toByteArray(StandardCharsets.UTF_8) }
             }
             "putmanagedrel" -> if (expectExtra(3, "relPath<TAB>localFile<TAB>mode")) httpCode = safe {
                 putFileManagedRel(user, pass, url, extra1(), extra2(), extra3(), "ensureParentMkdir") { respBody = "SBRETRY_PREPUBLISH\n".toByteArray(StandardCharsets.UTF_8) }
@@ -963,8 +975,8 @@ object WebDavUtil {
                 respBody = result.second.toByteArray(StandardCharsets.UTF_8)
                 result.first
             }
-            "getstdoutrel" -> if (expectExtraRange(1, 2, "relPath [selectionDir]")) httpCode = safe {
-                streamDaemonGet(user, pass, relUrl(), output, extra2()) { chunkOutput ->
+            "getstdoutrel" -> if (expectExtraRange(1, 3, "relPath [selectionDir] [diagnosticId]")) httpCode = safe {
+                streamDaemonGet(user, pass, relUrl(), output, extra2(), extra3()) { chunkOutput ->
                     streamingResponseStarted = true
                     streamingChunkOutput = chunkOutput
                 }
@@ -1082,6 +1094,7 @@ object WebDavUtil {
         url: String,
         output: OutputStream,
         selectionDir: String,
+        diagnosticId: String,
         onStarted: (RelayChunkedOutputStream?) -> Unit
     ): Int {
         val watched = selectionDir.isNotEmpty()
@@ -1105,6 +1118,9 @@ object WebDavUtil {
         } else null
         try {
         val code = client.getToStreaming(url, user, pass, isCancelled = { cancelled.get() }, onSocket = { active ->
+            if (diagnosticId.matches(Regex("[A-Za-z0-9_.-]{1,96}"))) {
+                logTransferSocket(diagnosticId, "download", active)
+            }
             if (watched) {
                 socket.set(active)
                 if (cancelled.get()) {
@@ -1206,7 +1222,7 @@ object WebDavUtil {
         val mode = args.getOrNull(5) ?: "auto"
         val parentMode = args.getOrNull(6) ?: "ensureParentMkdir"
         val code = runCatching {
-            putStdinManagedRel(args[1], args[2], args[3], args[4], mode, parentMode, System.`in`, if (mode == "staged") ({ line: String -> print(line) }) else null)
+            putStdinManagedRel(args[1], args[2], args[3], args[4], mode, parentMode, System.`in`, receipt = if (mode == "staged") ({ line: String -> print(line) }) else null)
         }.getOrElse { HttpCore.extractCode(it) }
         finish(code)
     }
@@ -4033,7 +4049,7 @@ object WebDavUtil {
             failure is java.io.EOFException || failure is java.net.UnknownHostException
     }
 
-    private fun putStdinManagedRel(user: String, pass: String, baseUrl: String, relPath: String, mode: String?, parentMode: String?, input: InputStream, receipt: ((String) -> Unit)? = null): Int {
+    private fun putStdinManagedRel(user: String, pass: String, baseUrl: String, relPath: String, mode: String?, parentMode: String?, input: InputStream, diagnosticId: String = "", receipt: ((String) -> Unit)? = null): Int {
         val deferred = mode == "staged"
         retryUploadCleanup(user, pass, baseUrl, relPath)
         val parentCode = ensureManagedPutParent(user, pass, baseUrl, relPath, parentMode)
@@ -4052,7 +4068,8 @@ object WebDavUtil {
         val targetRel = if (decision.direct) relPath else managedPartRel(relPath)
         infoLog("MANAGED_PUT mode=${decision.modeName} server=${decision.serverKind} rel=$relPath target=$targetRel streamMeter=1")
         val postBodyTimeoutMs = decision.profile.postBodyTimeoutMs
-        val meter = WebDavStreamMeter(relPath, decision.modeName, decision.serverKind, targetRel, postBodyTimeoutMs)
+        val socketDiagnosticId = diagnosticId.takeIf { it.matches(Regex("[A-Za-z0-9_.-]{1,96}")) }.orEmpty()
+        val meter = WebDavStreamMeter(relPath, decision.modeName, decision.serverKind, targetRel, postBodyTimeoutMs, socketDiagnosticId)
         meter.begin()
         val digest = if (deferred) java.security.MessageDigest.getInstance("SHA-256") else null
         var stagedSha256: String? = null

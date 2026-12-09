@@ -51,6 +51,12 @@ internal class NativeSession(private val context:Context,address:String,private 
         }
         emit()
     }
+    fun foregroundKeepScreenOnEnabled():Boolean=(context as? MainActivity)?.foregroundKeepScreenOnEnabled()==true
+    fun setForegroundKeepScreenOn(enabled:Boolean){
+        if(closing.get())return
+        (context as? MainActivity)?.setForegroundKeepScreenOn(enabled)
+        emit()
+    }
     fun taskOverlayEnabled():Boolean=TaskOverlayState.enabled(monitorContext)
     fun setTaskOverlay(enabled:Boolean){
         if(closing.get())return
@@ -181,14 +187,18 @@ internal class NativeSession(private val context:Context,address:String,private 
             check(directory.isDirectory||directory.mkdirs()){"無法建立日誌暫存目錄"}
             val cutoff=System.currentTimeMillis()-24L*60*60*1000
             directory.listFiles()?.filter{it.isFile&&it.name.startsWith("SpeedBackup_debug_")&&it.lastModified()<cutoff}?.forEach{it.delete()}
-            val file=java.io.File(directory,"SpeedBackup_debug_${UUID.randomUUID()}.tar");output=file
-            file.outputStream().use{api.exportDiagnostics(it,source)}
+            val file=java.io.File(directory,"SpeedBackup_debug_${UUID.randomUUID()}.tar.gz");output=file
+            file.outputStream().buffered().use { fileOut ->
+                java.util.zip.GZIPOutputStream(fileOut, 64 * 1024).use { gzip ->
+                    api.exportDiagnostics(gzip, source)
+                }
+            }
             val uri=androidx.core.content.FileProvider.getUriForFile(context,context.packageName+".diagnostics",file)
             context.contentResolver.openFileDescriptor(uri,"r").use{descriptor->
                 check(descriptor!=null&&descriptor.statSize==file.length()&&descriptor.statSize>0){"日誌附件無法讀取，請重新匯出"}
             }
             val intent=android.content.Intent(android.content.Intent.ACTION_SEND).apply{
-                setDataAndType(uri,"application/x-tar");putExtra(android.content.Intent.EXTRA_STREAM,uri)
+                setDataAndType(uri,"application/gzip");putExtra(android.content.Intent.EXTRA_STREAM,uri)
                 clipData=android.content.ClipData.newRawUri("SpeedBackup diagnostics",uri)
                 addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }

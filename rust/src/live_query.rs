@@ -3,7 +3,7 @@
 use std::{fs::{self,File,OpenOptions},io::{self,BufRead,BufReader,Read,Write,Seek,SeekFrom},os::{fd::{AsRawFd,FromRawFd},unix::{process::CommandExt,fs::{MetadataExt,OpenOptionsExt}}},process::{Command,Stdio}};
 use std::os::raw::{c_int,c_long,c_ulong};
 #[repr(C)] struct PollFd{fd:c_int,events:i16,revents:i16}
-extern "C"{fn syscall(n:c_long,...)->c_long;fn poll(p:*mut PollFd,n:usize,ms:c_int)->c_int;fn getppid()->c_int;fn dup(fd:c_int)->c_int;fn prctl(op:c_int,a:c_ulong,b:c_ulong,c:c_ulong,d:c_ulong)->c_int;fn _exit(rc:c_int)->!;fn snprintf(out:*mut u8,size:usize,format:*const u8,...)->c_int;fn strtod(input:*const u8,end:*mut *mut u8)->f64;}
+extern "C"{fn syscall(n:c_long,...)->c_long;fn poll(p:*mut PollFd,n:usize,ms:c_int)->c_int;fn getppid()->c_int;fn prctl(op:c_int,a:c_ulong,b:c_ulong,c:c_ulong,d:c_ulong)->c_int;fn _exit(rc:c_int)->!;fn snprintf(out:*mut u8,size:usize,format:*const u8,...)->c_int;fn strtod(input:*const u8,end:*mut *mut u8)->f64;}
 const EXACT:&str="$0==k{f=1;exit} END{exit f?0:1}";
 const PREFIX:&str="index($0,p)==1{f=1;exit} END{exit f?0:1}";
 const ANY:&str="$0==a||$0==b{f=1;exit} END{exit f?0:1}";
@@ -35,11 +35,11 @@ const SIZE:&str=r###"
 		END { if (!found) exit 1 }
 	"###;
 const ROW:&str="!/^[[:space:]]*[#＃]/ && NF{c++} c==n{print $0; exit}";
-fn awk(executable:&str, inherited:&Option<File>,vars:&[(&str,&str)],program:&str,path:&str,err:&str)->io::Result<(i32,String)>{
+fn awk(executable:&str, vars:&[(&str,&str)],program:&str,path:&str,err:&str)->io::Result<(i32,String)>{
     let mut c=Command::new(executable);
     for (k,v) in vars{c.arg("-v").arg(format!("{k}={v}"));}
     c.arg(program).arg(path).stdin(Stdio::null()).stdout(Stdio::piped())
-        .stderr(if err=="@stderr"{Stdio::from(inherited.as_ref().ok_or_else(||io::Error::other("query stderr"))?.try_clone()?)}else{Stdio::from(OpenOptions::new().create(true).append(true).open(err)?)});
+        .stderr(Stdio::from(OpenOptions::new().create(true).append(true).open(err)?));
     let parent=std::process::id() as i32;
     unsafe{c.pre_exec(move||{if prctl(1,9,0,0,0)!=0||getppid()!=parent{return Err(io::Error::last_os_error());}Ok(())});}
     let mut child=c.spawn()?;let mut out=Vec::new();
@@ -53,7 +53,7 @@ fn awk(executable:&str, inherited:&Option<File>,vars:&[(&str,&str)],program:&str
 }
 
 #[derive(Default)]
-struct QueryState { self_identity:Option<String>, rows: Option<(String,Vec<u8>,Vec<String>)>, root:String, seq:u64, awk_path:String, awk_identity:String, stderr:Option<File> }
+struct QueryState { self_identity:Option<String>, rows: Option<(String,Vec<u8>,Vec<String>)>, root:String, seq:u64, awk_path:String, awk_identity:String, resume_index:super::workflow::ResumeIndex }
 fn row_query(state:&mut QueryState,path:&str,index:&str,err:&str)->io::Result<(i32,String)>{
     let bad=||io::Error::other("row fallback");
     let n=index.parse::<usize>().map_err(|_|bad())?;
@@ -108,7 +108,7 @@ fn reserve_pair(state:&mut QueryState,path:&str)->io::Result<(i32,String)>{
     let bad=||io::Error::other("temporary-file fallback");
     if path!=state.root||path.contains(['|','\n','\r','\t']){return Err(bad());}
     let meta=fs::symlink_metadata(path)?;
-    if !meta.is_dir()||meta.uid()!=0||meta.mode()&0o777!=0o700||fs::canonicalize(path)?.as_os_str()!=std::ffi::OsStr::new(path){return Err(bad());}
+    if !meta.is_dir()||meta.uid()!=0||meta.mode()&0o777!=0o700||!speedbackup_native_rs::host_resolved_matches(std::path::Path::new(path),&fs::canonicalize(path)?){return Err(bad());}
     for _ in 0..4{
         state.seq=state.seq.checked_add(1).ok_or_else(bad)?;
         let status=format!("{path}/.webdav_daemon_status_Q{}_{}",std::process::id(),state.seq);
@@ -132,7 +132,7 @@ fn identity(path:&str)->io::Result<String>{
 }
 // Match BusyBox awk's libc numeric formatting for canonical decimal inputs.
 // Other locales/large inputs still use the original awk implementation.
-fn display_size_native(value:&str)->Option<String>{
+pub(super) fn display_size_native(value:&str)->Option<String>{
     if value.len()>20{return None;}
     for name in ["LC_ALL","LC_NUMERIC","LANG"]{
         if let Some(locale)=std::env::var_os(name){
@@ -154,14 +154,28 @@ fn display_size_native(value:&str)->Option<String>{
 fn regular(path:&str)->bool{path.starts_with('/')&&fs::metadata(path).map(|m|m.is_file()).unwrap_or(false)}
 fn query(a:&[String],state:&mut QueryState)->io::Result<(i32,String)>{
     let bad=||io::Error::other("query fallback");
-    if identity(&state.awk_path)?!=state.awk_identity{return Err(bad());}
     let (op,p,k,b,extra,err)=(&a[0],&a[1],&a[2],&a[3],&a[4],&a[5]);
-    if op=="temps"{return reserve_pair(state,p);}
-    if op=="display-size"{
-        if err!="@stderr"||k.is_empty()||!k.bytes().all(|x|x.is_ascii_digit())||(k.len()>1&&k.starts_with('0')){return Err(bad());}
-        if let Some(text)=display_size_native(k){return Ok((0,text));}
-        return awk(&state.awk_path,&state.stderr,&[("s",k)],"BEGIN{if(s>=1073741824)printf\"%.2fGB\",s/1073741824;else if(s>=1048576)printf\"%.1fMB\",s/1048576;else if(s>=1024)printf\"%.0fKB\",s/1024;else printf\"%dB\",s}","/dev/null",err);
+    match op.as_str() {
+        "resume-write" => {
+            let (tag, identity) = extra.split_once(':').ok_or_else(bad)?;
+            let payloads = decode_resume_field(err)?;
+            super::workflow::save_resume_receipt(std::path::Path::new(p), k, std::path::Path::new(b), tag, identity, &payloads)?;
+            return Ok((0, String::new()));
+        }
+        "resume-match" => {
+            let matched = super::workflow::restore_receipt_matches(std::path::Path::new(p), k, std::path::Path::new(b), extra)?;
+            return Ok((i32::from(!matched), String::new()));
+        }
+        "resume-payloads" => {
+            return match state.resume_index.select(p, std::path::Path::new(k))? {
+                Some(matches) => Ok((0, matches.replace('\\', "\\\\").replace('\n', "\\n"))),
+                None => Ok((1, String::new())),
+            };
+        }
+        _ => {}
     }
+    if identity(&state.awk_path)?!=state.awk_identity{return Err(bad());}
+    if op=="temps"{return reserve_pair(state,p);}
     if op=="file-metrics" {
         if state.self_identity.as_ref()!=Some(&identity(b)?) { return Err(bad()); }
         return super::payload_stats::file_transfer_value(p,k)
@@ -183,16 +197,16 @@ fn query(a:&[String],state:&mut QueryState)->io::Result<(i32,String)>{
                     return Ok((1,String::new()));
                 }
             }
-            awk(&state.awk_path,&state.stderr,&[("FS","\t"),("rel",k)],SIZE,p,err)
+            awk(&state.awk_path,&[("FS","\t"),("rel",k)],SIZE,p,err)
         },
-        "row"=>row_query(state,p,k,err).or_else(|_|awk(&state.awk_path,&state.stderr,&[("n",k)],ROW,p,err)),
+        "row"=>row_query(state,p,k,err).or_else(|_|awk(&state.awk_path,&[("n",k)],ROW,p,err)),
         "exact"=>{
             if native_key(k){if let Ok(found)=super::media_list_has(p,k.as_bytes()){return Ok((if found{0}else{1},String::new()));}}
-            awk(&state.awk_path,&state.stderr,&[("k",k)],EXACT,p,err)
+            awk(&state.awk_path,&[("k",k)],EXACT,p,err)
         },
         "prefix"=>{
             if !k.is_empty() && !k.contains(['\\','\n','\0']){if let Ok(found)=native_match(p,|row|row.starts_with(k.as_bytes())){return Ok((if found{0}else{1},String::new()));}}
-            awk(&state.awk_path,&state.stderr,&[("p",k)],PREFIX,p,err)
+            awk(&state.awk_path,&[("p",k)],PREFIX,p,err)
         },
         "any"=>{
             if native_key(k)&&native_key(b){
@@ -200,7 +214,7 @@ fn query(a:&[String],state:&mut QueryState)->io::Result<(i32,String)>{
                     return Ok((if found{0}else{1},String::new()));
                 }
             }
-            awk(&state.awk_path,&state.stderr,&[("a",k),("b",b)],ANY,p,err)
+            awk(&state.awk_path,&[("a",k),("b",b)],ANY,p,err)
         },
         "selected"=>{
             if k.is_empty(){return Err(bad());}
@@ -209,38 +223,52 @@ fn query(a:&[String],state:&mut QueryState)->io::Result<(i32,String)>{
             let supported=|v:&str|v.as_bytes().first().map(|x|x.is_ascii_alphabetic()||*x==b'_').unwrap_or(false)
                 &&v.bytes().all(|x|(32..=126).contains(&x)&&x!=92)&&!v.to_ascii_lowercase().starts_with("nan")&&!v.to_ascii_lowercase().starts_with("inf");
             let keys=if supported(k){super::media_list_has(p,k.as_bytes()).ok()}else{None};
-            if !match keys{Some(v)=>v,None=>match awk(&state.awk_path,&state.stderr,&[("k",k)],EXACT,p,err)?.0{0=>true,1=>false,_=>return Err(bad())}}{return Ok((0,"K".into()));}
+            if !match keys{Some(v)=>v,None=>match awk(&state.awk_path,&[("k",k)],EXACT,p,err)?.0{0=>true,1=>false,_=>return Err(bad())}}{return Ok((0,"K".into()));}
             if !extra.is_empty(){
                 let found=if supported(b){super::media_list_has(extra,b.as_bytes()).ok()}else{None};
-                if !match found{Some(v)=>v,None=>match awk(&state.awk_path,&state.stderr,&[("k",b)],EXACT,extra,err)?.0{0=>true,1=>false,_=>return Err(bad())}}{return Ok((0,"R".into()));}
+                if !match found{Some(v)=>v,None=>match awk(&state.awk_path,&[("k",b)],EXACT,extra,err)?.0{0=>true,1=>false,_=>return Err(bad())}}{return Ok((0,"R".into()));}
             }
             Ok((0,"Y".into()))
         },
         _=>Err(bad()),
     }
 }
+fn decode_resume_field(value: &str) -> io::Result<String> {
+    let mut decoded = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(character) = chars.next() {
+        decoded.push(if character == '\\' {
+            match chars.next() {
+                Some('\\') => '\\',
+                Some('n') => '\n',
+                _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "resume request framing")),
+            }
+        } else { character });
+    }
+    Ok(decoded)
+}
+
 pub fn run(args:&[String])->i32{
     let result=(||->io::Result<()>{
         // Older callers supply a fourth argument and fall back if the worker declines.
         if args.len()!=3{return Err(io::Error::other("query arguments"));}
-        // FD3 is a duplicate of the caller's stderr, sharing its open-file
-        // description. Formatting diagnostics must preserve offset and flags.
-        let stderr_fd=unsafe{dup(3)};
-        if stderr_fd<0{return Err(io::Error::last_os_error());}
-        let stderr=Some(unsafe{File::from_raw_fd(stderr_fd)});
         let awk_identity=identity(&args[2])?;
         let owner=args[0].parse::<u32>().map_err(|_|io::Error::other("query owner"))?;
         if owner<=1{return Err(io::Error::other("query owner"));}
-        let fd=unsafe{syscall(434,owner,0u32)} as i32;
-        if fd<0{return Err(io::Error::last_os_error());}
-        let ownerfd=unsafe{File::from_raw_fd(fd)};
         let parent=unsafe{getppid()};
         if unsafe{prctl(1,9,0,0,0)}!=0||unsafe{getppid()}!=parent{return Err(io::Error::other("query parent"));}
-        std::thread::spawn(move||{let mut p=PollFd{fd:ownerfd.as_raw_fd(),events:1,revents:0};loop{let rc=unsafe{poll(&mut p,1,-1)};if rc<0&&io::Error::last_os_error().kind()==io::ErrorKind::Interrupted{continue;}unsafe{_exit(125);}}});
+        // On Android 9 the real parent is already pinned by PR_SET_PDEATHSIG.
+        // Indirect callers still require a pidfd for their distinct owner.
+        if parent as u32 != owner {
+            let fd=unsafe{syscall(434,owner,0u32)} as i32;
+            if fd<0{return Err(io::Error::last_os_error());}
+            let ownerfd=unsafe{File::from_raw_fd(fd)};
+            std::thread::spawn(move||{let mut p=PollFd{fd:ownerfd.as_raw_fd(),events:1,revents:0};loop{let rc=unsafe{poll(&mut p,1,-1)};if rc<0&&io::Error::last_os_error().kind()==io::ErrorKind::Interrupted{continue;}unsafe{_exit(125);}}});
+        }
         let mut input=BufReader::new(io::stdin().lock());let mut output=io::stdout().lock();
         let self_identity=identity("/proc/self/exe").ok();
         writeln!(output,"Q1:READY")?;output.flush()?;
-        let mut state=QueryState{self_identity,root:args[1].clone(),awk_path:args[2].clone(),awk_identity,stderr,..QueryState::default()};
+        let mut state=QueryState{self_identity,root:args[1].clone(),awk_path:args[2].clone(),awk_identity,..QueryState::default()};
         loop{
             let mut args=Vec::new();let mut invalid=false;
             for field in 0..6{
@@ -282,12 +310,12 @@ pub fn run(args:&[String])->i32{
 
 // Mark the inherited request pipe nonblocking once, before the first request.
 // The write end shares its open file description with the shell's FD 6.
-pub fn configure_capacity_pipe()->i32 {
+pub fn configure_capacity_pipe(fd: c_int)->i32 {
     use std::os::unix::fs::FileTypeExt;
     unsafe extern "C" { fn fcntl(fd:c_int,op:c_int,...)->c_int; }
     const F_GETFL:c_int=3; const F_SETFL:c_int=4; const O_NONBLOCK:c_int=0x800;
-    if !fs::metadata("/proc/self/fd/6").is_ok_and(|m|m.file_type().is_fifo()) {return 1;}
-    let flags=unsafe{fcntl(6,F_GETFL)};
+    if !fs::metadata(format!("/proc/self/fd/{fd}")).is_ok_and(|m|m.file_type().is_fifo()) {return 1;}
+    let flags=unsafe{fcntl(fd,F_GETFL)};
     if flags<0 || flags&3!=1 {return 1;}
-    if unsafe{fcntl(6,F_SETFL,flags|O_NONBLOCK)}==0 {0} else {1}
+    if unsafe{fcntl(fd,F_SETFL,flags|O_NONBLOCK)}==0 {0} else {1}
 }

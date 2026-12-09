@@ -325,6 +325,315 @@ fn scan_wait_until(pids: &str, deadline: Instant, stats: &mut ScanWaitStats) {
 
 pub(crate) const LIVE_BEFORE_MUTATION: i32 = 75;
 
+fn find_v1_freezer_mount() -> Option<String> {
+    let body = std::fs::read_to_string("/proc/mounts").ok()?;
+    for line in body.lines() {
+        let mut parts = line.split_whitespace();
+        let (Some(_dev), Some(mount), Some(fstype), Some(opts)) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        if fstype == "cgroup" && opts.split(',').any(|o| o == "freezer") {
+            return Some(mount.to_string());
+        }
+    }
+    None
+}
+
+fn cgroup_v2_dir_frozen(rel: &str) -> bool {
+    let trimmed = rel.trim();
+    let events_path = if trimmed.is_empty() || trimmed == "/" {
+        std::path::PathBuf::from("/sys/fs/cgroup/cgroup.events")
+    } else {
+        std::path::Path::new("/sys/fs/cgroup")
+            .join(trimmed.trim_start_matches('/'))
+            .join("cgroup.events")
+    };
+    let Ok(body) = std::fs::read_to_string(&events_path) else {
+        return false;
+    };
+    body.lines().any(|line| line.trim() == "frozen 1")
+}
+
+fn cgroup_v1_dir_frozen(mount: &str, rel: &str) -> bool {
+    let trimmed = rel.trim();
+    let state_path = if trimmed.is_empty() || trimmed == "/" {
+        std::path::Path::new(mount).join("freezer.state")
+    } else {
+        std::path::Path::new(mount)
+            .join(trimmed.trim_start_matches('/'))
+            .join("freezer.state")
+    };
+    std::fs::read_to_string(&state_path)
+        .map(|s| s.trim() == "FROZEN")
+        .unwrap_or(false)
+}
+
+fn pid_cgroup_frozen(pid_str: &str, v1_mount: &mut Option<Option<String>>) -> Result<bool, i32> {
+    let cg_body = match std::fs::read_to_string(format!("/proc/{}/cgroup", pid_str)) {
+        Ok(v) => v,
+        Err(e) if matches!(e.raw_os_error(), Some(2) | Some(3)) => return Err(ESRCH),
+        Err(e) => return Err(e.raw_os_error().unwrap_or(1)),
+    };
+    for line in cg_body.lines() {
+        if let Some(rel) = line.strip_prefix("0::") {
+            if cgroup_v2_dir_frozen(rel) {
+                return Ok(true);
+            }
+        }
+    }
+    for line in cg_body.lines() {
+        let mut parts = line.splitn(3, ':');
+        let _id = parts.next();
+        let ctrls = parts.next().unwrap_or("");
+        let rel = parts.next().unwrap_or("");
+        if ctrls.split(',').any(|c| c == "freezer") {
+            let mount_opt = v1_mount.get_or_insert_with(find_v1_freezer_mount);
+            if let Some(mount) = mount_opt.as_deref() {
+                if cgroup_v1_dir_frozen(mount, rel) {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Scans all live (non-zombie) processes of `uid`, verifies every one is frozen in
+/// cgroup v2 or v1, and returns a sorted list of `(pid, starttime, utime)` tuples.
+fn verify_uid_frozen_entries(uid: u32) -> Result<Vec<(u32, u64, u64)>, String> {
+    use std::os::unix::fs::MetadataExt;
+    if uid == 0 {
+        return Err("invalid_uid_0".to_string());
+    }
+    let entries = std::fs::read_dir("/proc")
+        .map_err(|e| format!("proc_read_errno_{}", e.raw_os_error().unwrap_or(-1)))?;
+    let mut v1_mount: Option<Option<String>> = None;
+    let mut out = Vec::new();
+    for entry in entries {
+        let entry = entry
+            .map_err(|e| format!("proc_entry_errno_{}", e.raw_os_error().unwrap_or(-1)))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !numeric_name(&name) {
+            continue;
+        }
+        let pid_num: u32 = match name.parse() {
+            Ok(v) if v > 0 => v,
+            _ => continue,
+        };
+        let meta = match std::fs::symlink_metadata(format!("/proc/{}", name)) {
+            Ok(v) => v,
+            Err(e) if matches!(e.raw_os_error(), Some(2) | Some(3)) => continue,
+            Err(e) => return Err(format!("stat_errno_{}", e.raw_os_error().unwrap_or(-1))),
+        };
+        if meta.uid() != uid {
+            continue;
+        }
+        let stat = match std::fs::read_to_string(format!("/proc/{}/stat", name)) {
+            Ok(v) => v,
+            Err(e) if matches!(e.raw_os_error(), Some(2) | Some(3)) => continue,
+            Err(e) => return Err(format!("proc_stat_errno_{}", e.raw_os_error().unwrap_or(-1))),
+        };
+        let tail = stat
+            .rsplit_once(") ")
+            .map(|(_, s)| s)
+            .ok_or_else(|| format!("bad_stat_pid={name}"))?;
+        let fields: Vec<&str> = tail.split_whitespace().collect();
+        let state = *fields.first().ok_or_else(|| format!("bad_stat_pid={name}"))?;
+        if matches!(state, "Z" | "X") {
+            continue;
+        }
+        let utime: u64 = fields
+            .get(11)
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(|| format!("bad_utime_pid={name}"))?;
+        let starttime: u64 = fields
+            .get(19)
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(|| format!("bad_starttime_pid={name}"))?;
+        match pid_cgroup_frozen(&name, &mut v1_mount) {
+            Ok(true) => out.push((pid_num, starttime, utime)),
+            Ok(false) => {
+                // Guard against PID exit + Zygote reuse by another UID between stat and cgroup read.
+                match std::fs::symlink_metadata(format!("/proc/{}", name)) {
+                    Ok(recheck) if recheck.uid() != uid => continue,
+                    Err(e) if matches!(e.raw_os_error(), Some(2) | Some(3)) => continue,
+                    _ => return Err(format!("unfrozen_pid={name}")),
+                }
+            }
+            Err(e) if e == ESRCH => {
+                if let Ok(recheck) = std::fs::symlink_metadata(format!("/proc/{}", name)) {
+                    if recheck.uid() == uid {
+                        return Err(format!("cgroup_unreadable_pid={name}"));
+                    }
+                }
+            }
+            Err(e) => return Err(format!("cgroup_errno_{e}_pid={name}")),
+        }
+    }
+    out.sort_unstable();
+    Ok(out)
+}
+
+/// Verifies that every live (non-zombie) process owned by `uid` is confirmed frozen
+/// in cgroup v2 (`cgroup.events` `frozen 1`) or cgroup v1 (`freezer.state == FROZEN`).
+/// Returns `Ok(frozen_live_pid_count)` when safe (0 live PIDs is also safe), or
+/// `Err(reason)` if any live PID of `uid` is unfrozen or cannot be verified.
+pub(crate) fn verify_uid_frozen(uid: u32) -> Result<usize, String> {
+    verify_uid_frozen_entries(uid).map(|v| v.len())
+}
+
+fn valid_snapshot_path(path: &str) -> bool {
+    path.starts_with('/') && !path.contains("..") && path.ends_with(".frozen-snap")
+}
+
+/// Verifies whole target UID is frozen and writes sorted `pid:starttime:utime` lines
+/// to `args[1]` for post-write continuous-freeze verification.
+pub(crate) fn snapshot_uid_frozen_command(args: &[String]) -> i32 {
+    if args.len() != 2 || !valid_snapshot_path(&args[1]) {
+        return 64;
+    }
+    let uid = match args[0].parse::<u32>() {
+        Ok(v) if v > 0 => v,
+        _ => return 64,
+    };
+    let entries = match verify_uid_frozen_entries(uid) {
+        Ok(v) => v,
+        Err(reason) => {
+            eprintln!("UID_FROZEN_SNAPSHOT_FAILED uid={uid} reason={reason}");
+            return LIVE_BEFORE_MUTATION;
+        }
+    };
+    let mut body = String::new();
+    for (pid, st, ut) in &entries {
+        body.push_str(&format!("{pid}:{st}:{ut}:{uid}\n"));
+    }
+    if let Err(e) = std::fs::write(&args[1], body) {
+        eprintln!("UID_FROZEN_SNAPSHOT_WRITE_FAILED uid={uid} err={e}");
+        return 1;
+    }
+    println!("UID_FROZEN_SNAPSHOT_OK uid={uid} pids={}", entries.len());
+    0
+}
+
+/// Verifies that every currently live PID of `uid` is STILL frozen, was already present
+/// in the pre-write snapshot (`args[1]`) with identical `starttime`, and executed ZERO
+/// additional userspace CPU ticks (`utime` unchanged) during the write window.
+pub(crate) fn verify_uid_frozen_continuity_command(args: &[String]) -> i32 {
+    if args.len() != 2 || !valid_snapshot_path(&args[1]) {
+        return 64;
+    }
+    let uid = match args[0].parse::<u32>() {
+        Ok(v) if v > 0 => v,
+        _ => return 64,
+    };
+    let raw = match std::fs::read_to_string(&args[1]) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("UID_FROZEN_CONTINUITY_FAILED uid={uid} reason=snapshot_read_{e}");
+            return LIVE_BEFORE_MUTATION;
+        }
+    };
+    let mut expected = std::collections::HashMap::<(u32, u64), u64>::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut parts = trimmed.split(':');
+        let (Some(p), Some(s), Some(u), Some(owner), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            eprintln!("UID_FROZEN_CONTINUITY_FAILED uid={uid} reason=bad_snapshot_line");
+            return LIVE_BEFORE_MUTATION;
+        };
+        let (Ok(pid), Ok(st), Ok(ut)) = (p.parse::<u32>(), s.parse::<u64>(), u.parse::<u64>())
+        else {
+            eprintln!("UID_FROZEN_CONTINUITY_FAILED uid={uid} reason=bad_snapshot_num");
+            return LIVE_BEFORE_MUTATION;
+        };
+        if owner.parse::<u32>() != Ok(uid) || expected.insert((pid, st), ut).is_some() {
+            return LIVE_BEFORE_MUTATION;
+        }
+    }
+    let current = match verify_uid_frozen_entries(uid) {
+        Ok(v) => v,
+        Err(reason) => {
+            eprintln!("UID_FROZEN_CONTINUITY_FAILED uid={uid} reason={reason}");
+            return LIVE_BEFORE_MUTATION;
+        }
+    };
+    for (pid, st, ut) in &current {
+        match expected.get(&(*pid, *st)) {
+            None => {
+                eprintln!(
+                    "UID_FROZEN_CONTINUITY_FAILED uid={uid} reason=new_pid_during_write_{pid}"
+                );
+                return LIVE_BEFORE_MUTATION;
+            }
+            Some(&prev_ut) if *ut > prev_ut => {
+                eprintln!(
+                    "UID_FROZEN_CONTINUITY_FAILED uid={uid} reason=utime_advanced_pid_{pid}_{prev_ut}_to_{ut}"
+                );
+                return LIVE_BEFORE_MUTATION;
+            }
+            _ => {}
+        }
+    }
+    println!("UID_FROZEN_CONTINUITY_OK uid={uid} pids={}", current.len());
+    0
+}
+
+pub(crate) fn verify_uid_frozen_command(args: &[String]) -> i32 {
+    if args.len() != 1 {
+        return 64;
+    }
+    let uid = match args[0].parse::<u32>() {
+        Ok(v) if v > 0 => v,
+        _ => return 64,
+    };
+    match verify_uid_frozen(uid) {
+        Ok(count) => {
+            println!("UID_FROZEN_OK uid={uid} pids={count}");
+            0
+        }
+        Err(reason) => {
+            eprintln!("UID_FROZEN_FAILED uid={uid} reason={reason}");
+            LIVE_BEFORE_MUTATION
+        }
+    }
+}
+
+/// Checks that `pkg` under `user` has no live processes.
+/// When `if_gone` is true, does an instant admission check (0ms stable wait) and returns
+/// `LIVE_BEFORE_MUTATION` (75) immediately if any live process is found so the caller can stop it.
+/// When `if_gone` is false, waits up to 1000ms for a 120ms stable-gone window.
+pub(crate) fn verify_pkg_gone_command(args: &[String], if_gone: bool) -> i32 {
+    if args.len() != 2 {
+        return 64;
+    }
+    let user = match args[0].parse::<u32>() {
+        Ok(v) => v,
+        Err(_) => return 64,
+    };
+    let pkg = &args[1];
+    if pkg.is_empty()
+        || !pkg.contains('.')
+        || !pkg
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_')
+    {
+        return 64;
+    }
+    let stable_ms = if if_gone { 0 } else { 120 };
+    let rc = wait_scan_gone_with_admission("pkg", pkg, 1000, stable_ms, user, if_gone);
+    if if_gone && rc == LIVE_BEFORE_MUTATION {
+        eprintln!("PKG_GONE_LIVE_BEFORE_MUTATION");
+    }
+    rc
+}
+
 pub(crate) fn wait_scan_gone(kind: &str, target: &str, timeout_ms: i64, stable_ms: i64, user: u32) -> i32 {
     wait_scan_gone_with_admission(kind, target, timeout_ms, stable_ms, user, false)
 }

@@ -15,11 +15,37 @@ def function(name):
 
 
 class RespawnTest(unittest.TestCase):
+    def test_non_default_ime_uses_stable_gone_clear(self):
+        shell = os.getenv("SB_TEST_SHELL") or shutil.which("bash")
+        code = function("_restore_pkg_default_home_or_ime") + function("_restore_uses_frozen_uid_flow")
+        code += r"""
+set -e
+sogou=com.sohu.inputmethod.sogou
+gboard=com.google.android.inputmethod.latin
+_speedbackup_cgroup_fast_settle_default_ime_pkg(){ [[ $1 = "${_DEFAULT_IME_PKG_CACHE:-}" ]]; }
+_DEFAULT_IME_PKG_CACHE=$gboard
+_restore_pkg_default_home_or_ime "$sogou"
+if _restore_uses_frozen_uid_flow "$sogou"; then exit 1; fi
+_restore_uses_frozen_uid_flow "$gboard"
+_DEFAULT_IME_PKG_CACHE=$sogou
+_restore_uses_frozen_uid_flow "$sogou"
+if _restore_uses_frozen_uid_flow "$gboard"; then exit 1; fi
+_DEFAULT_IME_PKG_CACHE=''
+_restore_uses_frozen_uid_flow "$sogou"
+_DEFAULT_IME_PKG_CACHE=__unset__
+_restore_uses_frozen_uid_flow "$sogou"
+_DEFAULT_IME_PKG_CACHE=$gboard
+_restore_uses_frozen_uid_flow com.google.android.apps.nexuslauncher
+if _restore_uses_frozen_uid_flow com.example.ordinary; then exit 1; fi
+"""
+        subprocess.run([shell], input=code.encode(), check=True)
+
     def test_receipts(self):
         shell = os.getenv("SB_TEST_SHELL") or shutil.which("bash")
         code = "".join(map(function, """
             _restore_block_state _restore_block_release _restore_blocks_release
-            _restore_block_respawn _restore_internal_clear _restore_live_guard_final_kill_recheck_pkg
+            _restore_block_respawn _restore_internal_clear _restore_uses_frozen_uid_flow
+            _restore_live_guard_final_kill_recheck_pkg
             _restore_live_guard_enabled _restore_fastpath_enabled _restore_pkg_default_home_or_ime
             _restore_live_guard_pkg_critical _cgroup_freezer_app_active_for_pkg
             _force_stop_pkg_verify_daemon _force_stop_pkg_best_effort _restore_status_flat_set
@@ -102,6 +128,19 @@ pids=123;blocked=yes
 version=reinstalled
 _restore_blocks_release || fail changed
 [[ $(cat state) = 3 ]] || fail clobber
+
+# The shell saw a quiet window, but the native admission check caught
+# the providers returning before clear could mutate the destination.
+name2=com.example.ordinary; name1=Ordinary
+version=original; live=false; shared=no; blocked=yes; release=ok
+echo 0 >state
+_restore_live_guard_final_kill_recheck_pkg(){ :; }
+: >calls
+( _restore_internal_clear ) || fail late_respawn
+[[ $(grep -Ec '^probe$' calls) = 2 && $(grep -Ec '^clear$' calls) = 1 ]] || fail late_respawn_order
+[[ $(cat state) = 3 ]] || fail late_respawn_disabled
+_restore_blocks_release || fail late_respawn_release
+[[ $(cat state) = 0 ]] || fail late_respawn_original
 """
         with tempfile.TemporaryDirectory() as tmp:
             subprocess.run([shell], input=code.encode(), cwd=tmp, check=True)

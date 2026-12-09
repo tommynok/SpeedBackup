@@ -66,8 +66,8 @@ pub fn archive(
         .ok_or_else(|| io::Error::other("archive parent"))?;
     if !archive.is_absolute()
         || !run.is_absolute()
-        || parent.canonicalize()? != parent
-        || run.canonicalize()? != run
+        || !speedbackup_native_rs::host_identity(&parent)?
+        || !speedbackup_native_rs::host_identity(&run)?
         || !fs::symlink_metadata(run)?.is_dir()
     {
         return Err(io::Error::other("invalid diagnostic paths"));
@@ -236,7 +236,7 @@ fn prune_path_allowed(base: &Path) -> bool {
 pub fn prune_command(args:&[String])->i32 {
     if args.len()!=2{return 2;}
     let base=Path::new(&args[0]);
-    if !prune_path_allowed(base)||base.canonicalize().ok().as_deref()!=Some(base){
+    if !prune_path_allowed(base)||!speedbackup_native_rs::host_identity(&base).unwrap_or(false){
         eprintln!("DEBUG_PRUNE_FAILED invalid diagnostic directory");return 2;
     }
     let keep=if args[1].is_empty()||!args[1].bytes().all(|b|b.is_ascii_digit()){10}else{args[1].parse::<usize>().unwrap_or(usize::MAX)};

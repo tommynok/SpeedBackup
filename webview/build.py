@@ -16,6 +16,17 @@ def run(args):
  r=subprocess.run([str(a) for a in args],capture_output=True)
  if r.returncode:raise RuntimeError(r.stderr.decode(errors='replace')+r.stdout.decode(errors='replace'))
  return r.stdout.decode(errors='replace')
+
+def compact_unsigned_apk(source, destination):
+    # Keep each entry's bytes and ZIP method. zipalign applies resource and
+    # native-library alignment to the selected archive before it is signed.
+    with zipfile.ZipFile(source) as original, zipfile.ZipFile(destination, 'w') as compact:
+        compact.comment = original.comment
+        for entry in original.infolist():
+            payload = original.read(entry)
+            level = 9 if entry.compress_type == zipfile.ZIP_DEFLATED else None
+            compact.writestr(entry, payload, compresslevel=level)
+    return destination if destination.stat().st_size < source.stat().st_size else source
 embedded=S/'embedded';embedded.mkdir(exist_ok=True)
 inputs=['../dex/release-version.properties','build.py','gradlew','gradlew.bat','MainActivity.java','AndroidManifest.xml','build.gradle.kts','settings.gradle.kts','gradle.properties','app/build.gradle.kts','gradle/wrapper/gradle-wrapper.properties','gradle/wrapper/gradle-wrapper.jar']
 inputs += [p.relative_to(S).as_posix() for base in ['res','app/src','third_party'] for p in sorted((S/base).rglob('*')) if p.is_file()]
@@ -67,7 +78,11 @@ if not options.online:
 run(gradle)
 unsigned=S/'app/build/outputs/apk/release/app-release-unsigned.apk'
 aligned=out/'aligned.apk'
-run([bt/'zipalign.exe','-f','4',unsigned,aligned])
+compact=out/'compact-unsigned.apk'
+try:
+ run([bt/'zipalign.exe','-f','4',compact_unsigned_apk(unsigned,compact),aligned])
+finally:
+ compact.unlink(missing_ok=True)
 apk=out/'speedbackup-webview.apk'
 run([jdk/'bin/java.exe','-jar',bt/'lib/apksigner.jar','sign','--ks',key,'--ks-key-alias','webview','--ks-pass','file:'+str(password),'--out',apk,aligned])
 verify=run([jdk/'bin/java.exe','-jar',bt/'lib/apksigner.jar','verify','--verbose','--print-certs',apk]);(out/'verify.txt').write_text(verify)

@@ -125,6 +125,12 @@ fn io_bytes(data: &[u8], mode: Mode) -> Option<u64> {
         .parse()
         .ok()
 }
+// rchar includes the dynamic loader's reads before stdin delivers anything.
+// Require at least two tar blocks for a visible extraction sample. Keep the
+// raw counter and time window intact so actual stalls are still reported.
+fn display_sample(mode: Mode, bytes: u64) -> bool {
+    if mode == Mode::Extract { bytes >= 1024 } else { bytes > 0 }
+}
 fn sample(file: &mut File, mode: Mode) -> Option<u64> {
     file.seek(SeekFrom::Start(0)).ok()?;
     let mut buf = [0u8; 2048];
@@ -212,6 +218,15 @@ impl SpeedWindow {
         Self {
             samples: VecDeque::from([(Duration::ZERO, 0)]),
         }
+    }
+    // Exclude pipe startup and wait for three refresh intervals of payload history.
+    fn extract_rate(&mut self, now: Duration, bytes: u64) -> Option<(u64, f64)> {
+        if !display_sample(Mode::Extract, bytes) {
+            self.samples.clear();
+            return None;
+        }
+        let rate = self.observe(now, bytes);
+        (now - self.samples[0].0 >= REFRESH_INTERVAL * 3).then_some(rate)
     }
     fn observe(&mut self, now: Duration, bytes: u64) -> (u64, f64) {
         if self
@@ -408,7 +423,12 @@ pub(super) fn run(args: &[OsString]) -> i32 {
     // An open proc file is bound to this task, never a subsequently reused PID.
     let mut counters = File::open(format!("/proc/{}/io", pid)).ok();
     let start = Instant::now();
-    let mut speed = SpeedWindow::new();
+    let live_extract = mode == Mode::Extract && worker.is_none();
+    let mut speed = if live_extract {
+        SpeedWindow { samples: VecDeque::new() }
+    } else {
+        SpeedWindow::new()
+    };
     let mut next = REFRESH_INTERVAL;
     let mut drawn = false;
     let rc = loop {
@@ -431,8 +451,13 @@ pub(super) fn run(args: &[OsString]) -> i32 {
         let now = start.elapsed();
         if now >= next {
             if let Some(bytes) = counters.as_mut().and_then(|f| sample(f, mode)) {
-                let (delta, seconds) = speed.observe(now, bytes);
-                if bytes > 0 {
+                let sample_rate = if live_extract {
+                    speed.extract_rate(now, bytes)
+                } else {
+                    let rate = speed.observe(now, bytes);
+                    display_sample(mode, bytes).then_some(rate)
+                };
+                if let Some((delta, seconds)) = sample_rate {
                     let msg = match worker.as_deref() {
                         Some(key) => {
                             let rate = (delta as f64 / seconds.max(0.001)) as u64;
@@ -517,6 +542,9 @@ mod tests {
     }
     #[test]
     fn progress_counters_and_display() {
+        assert!(!display_sample(Mode::Extract, 760));
+        assert!(display_sample(Mode::Extract, 1024));
+        assert!(display_sample(Mode::Create, 760));
         let s = b"rchar: 2097152\nwchar: 1048576\nsyscr: 7\n";
         assert_eq!(io_bytes(s, Mode::Create), Some(1048576));
         assert_eq!(io_bytes(s, Mode::Extract), Some(2097152));
@@ -600,6 +628,16 @@ mod tests {
         assert!(frame(Mode::Extract, 4096, 2048, 1.0, Some(8192), 51).contains("解包約50.0%"));
         assert!(frame(Mode::Create, u64::MAX, 0, 1.0, Some(1), 51).contains("約99.9%"));
         assert!(frame(Mode::Create, 1, 0, 1.0, Some(u64::MAX), 51).contains("約 0.0%"));
+    }
+    #[test]
+    fn extraction_excludes_startup_but_reports_slow_reads_and_stalls() {
+        let mut w = SpeedWindow { samples: VecDeque::new() };
+        let ms = Duration::from_millis;
+        assert_eq!(w.extract_rate(ms(33), 760), None);
+        assert_eq!(w.extract_rate(ms(165), 70000), None);
+        assert_eq!(w.extract_rate(ms(198), 70000), None);
+        assert_eq!(w.extract_rate(ms(265), 370000), Some((300000, 0.1)));
+        assert_eq!(w.extract_rate(ms(765), 370000), Some((0, 0.5)));
     }
     #[test]
     fn progress_speed_window_bursts_and_stalls() {

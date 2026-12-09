@@ -34,7 +34,7 @@ final class NativeFileClient {
     private static void privateDir(File f)throws Exception {
         StructStat st=Os.lstat(f.getPath());
         need(OsConstants.S_ISDIR(st.st_mode)&&st.st_uid==0&&(st.st_mode&0777)==0700,"unsafe file RPC directory");
-        need(f.getCanonicalFile().equals(f.getAbsoluteFile()),"linked file RPC directory");
+        need(GuardLifecycle.hostIdentity(f),"linked file RPC directory");
     }
     private static void ensure()throws Exception {
         if(ready && process!=null && process.isAlive())return;
@@ -57,6 +57,7 @@ final class NativeFileClient {
         StructStat exe=Os.stat(helper.getPath());need(OsConstants.S_ISREG(exe.st_mode)&&exe.st_uid==0&&(exe.st_mode&0022)==0,"unsafe native executable");
         int owner=android.os.Process.myPid();Long ownerStart=DaemonBootstrap.readProcStarttime(owner);need(ownerStart!=null,"owner missing");
         socket=new File(dir,"f.sock");
+        File listening=new File(dir,"listening");
         try(EventGate events=new EventGate(dir)) {
             process=new ProcessBuilder(helper.getPath(),"speedscan","file-daemon",socket.getPath(),Integer.toString(owner),ownerStart.toString())
                 .redirectErrorStream(true).redirectOutput(new File(dir,"daemon.log")).start();
@@ -65,9 +66,9 @@ final class NativeFileClient {
             long until=SystemClock.elapsedRealtimeNanos()+TimeUnit.SECONDS.toNanos(5);
             // Preserve the original suspend-inclusive timeout: Java monitor waits use MONOTONIC.
             // File/exit events wake immediately; the original10ms bound only rechecks BOOTTIME.
-            for(;;){long ticket=events.snapshot();long remaining=until-SystemClock.elapsedRealtimeNanos();if(socket.exists()||!process.isAlive()||remaining<=0)break;events.await(ticket,System.nanoTime()+Math.min(remaining,TimeUnit.MILLISECONDS.toNanos(10)));}
+            for(;;){long ticket=events.snapshot();long remaining=until-SystemClock.elapsedRealtimeNanos();if(listening.exists()||!process.isAlive()||remaining<=0)break;events.await(ticket,System.nanoTime()+Math.min(remaining,TimeUnit.MILLISECONDS.toNanos(10)));}
         }
-        need(socket.exists()&&process.isAlive()&&started!=null,"file RPC startup failed");
+        need(listening.exists()&&socket.exists()&&process.isAlive()&&started!=null,"file RPC startup failed");
         Reply hello=exchange(Arrays.asList("SBFILE1",id(),"HELLO"),3000,false);
         need(hello.state.equals("hello")&&hello.rc==0&&new String(hello.body,StandardCharsets.UTF_8).equals(FILE_CONTRACT),"file RPC protocol mismatch");
         ready=true;
@@ -133,7 +134,9 @@ final class NativeFileClient {
             // success. Keep the entire failed response on stderr (no text filtering).
             String diagnostics=new String(r.body,StandardCharsets.UTF_8);
             if (r.state.equals("done") && r.rc==75 && args[0].equals("internal-tree-clear-if-gone") &&
-                    Arrays.asList(diagnostics.split("\n")).contains("INTERNAL_CLEAR_LIVE_BEFORE_MUTATION")) {
+                    Arrays.asList(diagnostics.split("\n")).contains("INTERNAL_CLEAR_LIVE_BEFORE_MUTATION")
+                    || r.state.equals("done") && r.rc==75 && args[0].equals("pkg-gone-if-gone") &&
+                    Arrays.asList(diagnostics.split("\n")).contains("PKG_GONE_LIVE_BEFORE_MUTATION")) {
                 return false;
             }
             if(r.rc!=0) {

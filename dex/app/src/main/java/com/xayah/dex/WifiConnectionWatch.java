@@ -288,7 +288,14 @@ public final class WifiConnectionWatch {
             active.diag("receiverRegistered",receiver!=null);
             active.startTether(context,handler);
             callback=Build.VERSION.SDK_INT>=31?new DetailedCallback(active):new BasicCallback(active);
-            try { watch.connectivity.registerNetworkCallback(new NetworkRequest.Builder().clearCapabilities().build(),callback,handler); }
+            try {
+                NetworkRequest.Builder request=new NetworkRequest.Builder();
+                if(Build.VERSION.SDK_INT>=30) request.clearCapabilities();
+                else request.removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
+                        .removeCapability(NetworkCapabilities.NET_CAPABILITY_TRUSTED)
+                        .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN);
+                watch.connectivity.registerNetworkCallback(request.build(),callback,handler);
+            }
             catch(Exception error) { active.failure("callbackRegistrationError",error);callback=null; }
             active.diag("callbackRegistered",callback!=null);
             handler.post(()->active.update(null));
@@ -314,6 +321,7 @@ public final class WifiConnectionWatch {
         @Override public void onLinkPropertiesChanged(Network n,android.net.LinkProperties properties){watch.refreshFromSystem();}
         @Override public void onLost(Network n){watch.lostNetworks.add(n);watch.update(null);}
     }
+    @androidx.annotation.RequiresApi(31)
     private static final class DetailedCallback extends ConnectivityManager.NetworkCallback {
         final WifiConnectionWatch watch;
         DetailedCallback(WifiConnectionWatch watch){super(FLAG_INCLUDE_LOCATION_INFO);this.watch=watch;}

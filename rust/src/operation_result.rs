@@ -22,7 +22,7 @@ impl State {
 }
 fn secure(path:&Path)->io::Result<fs::Metadata> {
     let m=fs::symlink_metadata(path)?;
-    if !m.is_dir()||m.uid()!=0||m.mode()&0o7022!=0||path.canonicalize()?!=path {return Err(io::Error::other("result directory identity"));}Ok(m)
+    if !m.is_dir()||m.uid()!=0||m.mode()&0o7022!=0||!speedbackup_native_rs::host_identity(&path)? {return Err(io::Error::other("result directory identity"));}Ok(m)
 }
 fn power_dir(path:&Path)->bool {
     path.parent()==Some(Path::new("/data/adb/speedbackup-power"))&&path.file_name().and_then(|v|v.to_str()).is_some_and(|v|v.len()==36&&v.bytes().enumerate().all(|(i,c)|if [8,13,18,23].contains(&i){c==b'-'}else{c.is_ascii_digit()||(b'a'..=b'f').contains(&c)}))

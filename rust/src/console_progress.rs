@@ -560,16 +560,23 @@ impl ConsoleProgress {
             } else if let Some(body) = rest.strip_prefix("OVERLAY_ITEM\t") {
                 let f: Vec<&str> = body.split('\t').collect();
                 if f.len() >= 4 {
-                    self.icon_user=f.get(4).and_then(|s|s.parse::<u32>().ok()).filter(|u|*u<=99999);
                     if self.parallel_restore_done.is_some() && f[0] == "restore_app" { return; }
-                    self.kind = if f[0].is_empty() { "app".into() } else { f[0].into() };
+                    let icon_user = f.get(4).and_then(|s| s.parse::<u32>().ok()).filter(|u| *u <= 99999);
+                    let kind = if f[0].is_empty() { "app" } else { f[0] };
+                    let pkg = if f[2] == "-" { "" } else { f[2] };
+                    // Preparation and execution announce the same app separately. Keep its
+                    // icon while the execution event's optional icon is still in flight.
+                    if self.kind != kind || self.pkg != pkg || self.icon_user != icon_user {
+                        self.set_icon("");
+                    }
+                    self.icon_user = icon_user;
+                    self.kind = kind.into();
                     let cnt = f[1];
-                    self.pkg = if f[2] == "-" { String::new() } else { f[2].into() };
+                    self.pkg = pkg.into();
                     let lbl = f[3].trim();
                     if !lbl.is_empty() {
                         self.app = lbl.into();
                     }
-                    self.set_icon("");
                     self.speed.clear();
                     self.size.clear();
                     if self.kind == "app" {
@@ -767,6 +774,13 @@ impl ConsoleProgress {
         // Tar's text frames carry neither a package nor an attempt ID. During
         // overlap only the keyed, validated archive receipts credit total bytes.
         if self.parallel_backup || (self.parallel_restore_done.is_some() && self.kind == "restore_app") { return; }
+        // tar sends an explicit terminal erase after its last live frame.
+        // Keep completion and ETA accounting independent of the live counters.
+        if line.trim().is_empty() {
+            self.speed.clear();
+            self.size.clear();
+            return;
+        }
         let Some(frame) = parse_frame(line) else {
             return;
         };
@@ -1192,12 +1206,33 @@ mod tests {
         assert!(p.snapshot_json(1.0,true).contains("\"icon\":\"first\""));
         let rev=p.icon_revision;
         assert!(!p.snapshot_json(1.0,false).contains("\"icon\":"));
+        p.ingest_line("WEBUI_EVENT OVERLAY_ITEM\trestore_app\t1/2\tcom.example.a\tA\t10",1.5);
+        assert_eq!(p.icon_b64,"first");
+        assert_eq!(p.icon_revision,rev);
+        p.ingest_line("WEBUI_EVENT OVERLAY_ITEM\trestore_app\t1/2\tcom.example.a\tA\t0",1.75);
+        assert!(p.icon_revision>rev && p.icon_b64.is_empty());
+        p.ingest_line("WEBUI_EVENT OVERLAY_ICON\tcom.example.a\tsecond",1.75);
+        let rev=p.icon_revision;
         p.ingest_line("WEBUI_EVENT OVERLAY_ITEM\trestore_app\t2/2\tcom.example.b\tB\t0",2.0);
         p.ingest_line("WEBUI_EVENT OVERLAY_ICON\tcom.example.a\tlate",2.0);
         assert!(p.icon_revision>rev && p.icon_b64.is_empty());
         p.ingest_line("WEBUI_EVENT LOCAL_WORKER\tbackup\t1\tcom.example.a\tA\tapk\tstart\t-\t-\t-\t10",3.0);
         assert_eq!(p.workers.len(),1);
         assert_eq!(p.icon_user,Some(10));
+    }
+
+    #[test]
+    fn restore_prefetch_erase_retires_only_live_metrics() {
+        let mut p = ConsoleProgress::default();
+        p.ingest_line("WEBUI_EVENT OVERLAY_ITEM\trestore_app\t2/3\tcom.b\tYouCut", 1.0);
+        p.ingest_progress("解包約 20.0% 已處理約 20 MB 2 MB/s", 1.1);
+        assert_eq!(p.speed, "2 MB/s");
+        p.ingest_progress("", 1.2);
+        assert!(p.speed.is_empty() && p.size.is_empty());
+        assert_eq!(p.pkg, "com.b");
+        assert_eq!(p.app, "YouCut");
+        p.ingest_progress("解包約 10.0% 已處理約 10 MB 5 MB/s", 1.3);
+        assert_eq!(p.speed, "5 MB/s");
     }
 
     #[test]

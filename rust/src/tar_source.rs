@@ -273,7 +273,9 @@ fn capture_scoped(
     w: &mut impl Write,
     expected: Option<&str>,
 ) -> io::Result<(BTreeMap<Vec<u8>, Member>, usize)> {
-    capture_stream(r, w, expected, false, copy_member)
+    let result = capture_stream(r, w, expected, false, copy_member)?;
+    drain_archive_padding(r, |padding| w.write_all(padding))?;
+    Ok(result)
 }
 
 fn copy_member(r: &mut impl Read, w: &mut impl Write, size: u64, buf: &mut [u8; 65536]) -> io::Result<()> {
@@ -353,16 +355,6 @@ fn capture_stream<R: Read, W: Write>(
                 return Err(bad("missing second EOF block"));
             }
             w.write_all(&h)?;
-            loop {
-                let n = r.read(&mut buf)?;
-                if n == 0 {
-                    break;
-                }
-                if buf[..n].iter().any(|b| *b != 0) {
-                    return Err(bad("nonzero trailing archive"));
-                }
-                w.write_all(&buf[..n])?;
-            }
             if !local.is_empty() || longname.is_some() || longlink.is_some() {
                 return Err(bad("orphan extended header"));
             }
@@ -491,7 +483,74 @@ fn capture_stream<R: Read, W: Write>(
         members.insert(m.path.clone(), m);
     }
 }
+// The archive ends at the two zero blocks. Continue consuming upstream bytes
+// so the decoder, transport and trailing-padding checks keep their exit status.
+fn drain_archive_padding(
+    input: &mut impl Read,
+    mut forward: impl FnMut(&[u8]) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut buffer = [0; 65536];
+    loop {
+        let count = input.read(&mut buffer)?;
+        if count == 0 {
+            return Ok(());
+        }
+        let padding = &buffer[..count];
+        if padding.iter().any(|&byte| byte != 0) {
+            return Err(bad("nonzero trailing archive"));
+        }
+        forward(padding)?;
+    }
+}
+
+fn detach_archive_stdout() -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    unsafe extern "C" { fn dup2(old: i32, new: i32) -> i32; }
+    let null = fs::OpenOptions::new().write(true).open("/dev/null")?;
+    // Replace fd 1 before releasing the buffered writer's duplicate. Keep a
+    // valid stdout descriptor while the command drains input and publishes its receipt.
+    let rc = unsafe { dup2(null.as_raw_fd(), 1) };
+    if rc < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+pub fn check_restore_stream_size(expected: u64) -> i32 {
+    let stdin = io::stdin();
+    let mut input = stdin.lock();
+    let actual = (|| -> io::Result<u64> {
+        let mut output = io::stdout().lock();
+        let copied = io::copy(&mut (&mut input).take(expected), &mut output)?;
+        output.flush()?;
+        drop(output);
+        // zstd can finish after the declared payload. The source still has
+        // to close cleanly, and bytes beyond the declared size are rejected.
+        detach_archive_stdout()?;
+        Ok(copied.saturating_add(io::copy(&mut input, &mut io::sink())?))
+    })();
+    match actual {
+        Ok(actual) if actual == expected => 0,
+        Ok(actual) => {
+            eprintln!("stream length mismatch: expected={expected} actual={actual}");
+            75
+        }
+        Err(err) => {
+            eprintln!("restore stream size: {err}");
+            1
+        }
+    }
+}
+
 pub fn capture_command(prefix: &str, expected: &str, gated: bool) -> i32 {
+    use std::os::fd::AsFd;
+    match io::stdin().as_fd().try_clone_to_owned() {
+        Ok(input) => capture_from(fs::File::from(input), prefix, expected, gated),
+        Err(err) => { eprintln!("tar input: {err}"); 2 }
+    }
+}
+
+fn capture_from(input: fs::File, prefix: &str, expected: &str, gated: bool) -> i32 {
     let run = || -> io::Result<()> {
         let marker = format!("{prefix}.source");
         match fs::remove_file(&marker) {
@@ -499,28 +558,31 @@ pub fn capture_command(prefix: &str, expected: &str, gated: bool) -> i32 {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
-        let (rows, limited) = if gated {
-            use std::os::fd::{AsFd, AsRawFd};
-            let input = fs::File::from(io::stdin().as_fd().try_clone_to_owned()?);
-            let output = fs::File::from(io::stdout().as_fd().try_clone_to_owned()?);
-            // Best effort only. Regular files and restricted kernels retain their defaults.
+        use std::os::fd::{AsFd, AsRawFd};
+        use std::os::unix::fs::FileTypeExt;
+        let output = fs::File::from(io::stdout().as_fd().try_clone_to_owned()?);
+        let streaming_output = std::env::var_os("SPEEDBACKUP_TAR_CLOSE_OUTPUT").as_deref()
+            == Some(std::ffi::OsStr::new("1")) && output.metadata()?.file_type().is_fifo();
+        if gated {
+            // Best effort only. Restricted kernels retain their default size.
             unsafe extern "C" { fn fcntl(fd: i32, cmd: i32, ...) -> i32; }
             const F_SETPIPE_SZ: i32 = 1031;
             for fd in [input.as_raw_fd(), output.as_raw_fd()] {
                 unsafe { fcntl(fd, F_SETPIPE_SZ, 1048576i32); }
             }
-            capture_stream(
-                &mut io::BufReader::with_capacity(65536, input),
-                &mut io::BufWriter::with_capacity(131072, output),
-                Some(expected), true, pipe_member,
-            )?
+        }
+        let mut input = io::BufReader::with_capacity(65536, input);
+        let mut output = io::BufWriter::with_capacity(131072, output);
+        let body = if gated { pipe_member } else { copy_member };
+        let (rows, limited) = capture_stream(&mut input, &mut output, Some(expected), gated, body)?;
+        if streaming_output {
+            detach_archive_stdout()?;
+            drop(output);
+            drain_archive_padding(&mut input, |_| Ok(()))?;
         } else {
-            capture_stream(
-                &mut io::stdin().lock(),
-                &mut io::BufWriter::with_capacity(131072, io::stdout().lock()),
-                Some(expected), false, copy_member,
-            )?
-        };
+            drain_archive_padding(&mut input, |padding| output.write_all(padding))?;
+            output.flush()?;
+        }
         let mut out = io::BufWriter::new(fs::File::create(format!("{prefix}.manifest.tmp"))?);
         writeln!(out, "{HEADER}")?;
         for m in rows.values() {
@@ -554,6 +616,49 @@ pub fn capture_command(prefix: &str, expected: &str, gated: bool) -> i32 {
                 _ => 2,
             }
         }
+    }
+}
+
+/// One streaming worker owns the decoder and reuses the archive validator in
+/// process. The consumer still gates mutation on the validated package header.
+pub fn decode_gated_command(decoder: &str, prefix: &str, expected: &str) -> i32 {
+    use std::os::fd::OwnedFd;
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    let owner = std::process::id() as i32;
+    let mut command = Command::new(decoder);
+    command.arg("-d").stdout(Stdio::piped());
+    unsafe extern "C" {
+        fn prctl(option: i32, a: std::os::raw::c_ulong, b: std::os::raw::c_ulong, c: std::os::raw::c_ulong, d: std::os::raw::c_ulong) -> i32;
+        fn getppid() -> i32;
+    }
+    // Close the parent-death race before the decoder can consume any input.
+    unsafe {
+        command.pre_exec(move || {
+            if prctl(1, 9, 0, 0, 0) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if getppid() != owner {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            Ok(())
+        });
+    }
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(err) => { eprintln!("restore decoder: {err}"); return 67; }
+    };
+    let output = fs::File::from(OwnedFd::from(child.stdout.take().expect("piped decoder")));
+    let validator = capture_from(output, prefix, expected, true);
+    if validator != 0 {
+        // The consumer may reject the archive while the GET is still open.
+        // Reap the decoder without leaving a second reader on the input pipe.
+        let _ = child.kill();
+    }
+    let decoded = child.wait().is_ok_and(|status| status.success());
+    match validator {
+        0 if !decoded => 67,
+        rc => rc,
     }
 }
 

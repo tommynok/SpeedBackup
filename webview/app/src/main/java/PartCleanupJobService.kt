@@ -44,7 +44,14 @@ internal object PartCleanupQueue {
         if (running || prefs(c).all.isEmpty()) return true
         val scheduler = c.getSystemService(JobScheduler::class.java)
         if (!finishing && scheduler.getPendingJob(ID) != null) return true
-        val lan = NetworkRequest.Builder().clearCapabilities()
+        val lan = NetworkRequest.Builder().apply {
+            if (Build.VERSION.SDK_INT >= 30) clearCapabilities()
+            else {
+                removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
+                removeCapability(NetworkCapabilities.NET_CAPABILITY_TRUSTED)
+                removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            }
+        }
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
             .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET).build()
         val builder = JobInfo.Builder(ID, ComponentName(c, PartCleanupJobService::class.java))

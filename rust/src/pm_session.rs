@@ -39,7 +39,7 @@ fn execute(
         return ("precommit_failure", session);
     }
     let (outcome, _) = crate::pm_process::classify("commit", reply.0, &reply.1, reply.2);
-    if outcome == "failure" {
+    if matches!(outcome, "failure" | "older_sdk" | "parse_failure") {
         run("abandon", &["install-abandon".into(), session.clone()]);
     }
     (outcome, session)
@@ -217,6 +217,8 @@ pub(crate) fn run(argv: Vec<OsString>) {
     std::process::exit(match outcome {
         "success" => 0,
         "unknown" => 75,
+        "older_sdk" => 78,
+        "parse_failure" => 79,
         _ => 1,
     });
 }

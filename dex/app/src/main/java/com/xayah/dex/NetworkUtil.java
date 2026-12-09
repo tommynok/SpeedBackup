@@ -10,6 +10,10 @@ import com.google.gson.ExclusionStrategy;
 import com.google.gson.FieldAttributes;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 
 import java.io.File;
 import java.io.InputStream;
@@ -19,6 +23,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.BitSet;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -43,6 +48,7 @@ public class NetworkUtil {
                 || WifiUriAdapter.UNSUPPORTED.equals(message) || WifiUriAdapter.UNREPRESENTABLE.equals(message)) return message;
         return "UNSPECIFIED";
     }
+    private static final String KEY_MGMT_NAMES = "speedBackupKeyManagementNames";
     private static final String[] SKIP_FIELDS = {"mNetworkSeclectionDisableCounter"};
 
     private static void onHelp() {
@@ -138,7 +144,21 @@ public class NetworkUtil {
             List<WifiConfiguration> networks = wifiManager.getPrivilegedConfiguredNetworks();
             Gson gson = wifiGson();
             human("WiFi JSON備份成功: 共 " + networks.size() + " 筆");
-            String json = gson.toJson(networks);
+            String[] known = keyManagementNames();
+            JsonArray records = new JsonArray();
+            for (WifiConfiguration network : networks) {
+                JsonObject record = gson.toJsonTree(network).getAsJsonObject();
+                BitSet bits = network.allowedKeyManagement;
+                if (bits != null && !bits.isEmpty() && bits.nextSetBit(known.length) < 0) {
+                    JsonArray names = new JsonArray();
+                    for (int bit = bits.nextSetBit(0); bit >= 0; bit = bits.nextSetBit(bit + 1)) {
+                        names.add(known[bit]);
+                    }
+                    record.add(KEY_MGMT_NAMES, names);
+                }
+                records.add(record);
+            }
+            String json = gson.toJson(records);
             // Base64 is the legacy wire format, NOT encryption or access control.
             String encoded = Base64.getEncoder().encodeToString(json.getBytes(StandardCharsets.UTF_8));
             if (output == null) {
@@ -178,7 +198,17 @@ public class NetworkUtil {
                 .create();
     }
 
-    private static WifiConfiguration[] readNetworks(String path) throws Exception {
+    private static final class WifiRecord {
+        final WifiConfiguration network;
+        final JsonArray keyManagementNames;
+
+        WifiRecord(WifiConfiguration network, JsonArray keyManagementNames) {
+            this.network = network;
+            this.keyManagementNames = keyManagementNames;
+        }
+    }
+
+    private static WifiRecord[] readNetworks(String path) throws Exception {
         // Consume the complete bounded input before making any system changes.
         ByteArrayOutputStream bytes=new ByteArrayOutputStream();
         try (InputStream input="-".equals(path)?System.in:new FileInputStream(path)) {
@@ -191,26 +221,80 @@ public class NetworkUtil {
         String text=new String(bytes.toByteArray(),StandardCharsets.UTF_8).trim();
         // Keep existing Base64 backups and accept the author's original JSON arrays.
         String json=text.startsWith("[")?text:new String(Base64.getDecoder().decode(text),StandardCharsets.UTF_8);
-        WifiConfiguration[] configs=wifiGson().fromJson(json,WifiConfiguration[].class);
-        if(configs==null)throw new IllegalArgumentException("NULL_WIFI_ARRAY");
-        for(WifiConfiguration config:configs) {
-            if(config==null || config.SSID==null || config.SSID.trim().isEmpty() || config.allowedKeyManagement==null)
+        JsonElement payload = JsonParser.parseString(json);
+        if (!payload.isJsonArray()) throw new IllegalArgumentException("NULL_WIFI_ARRAY");
+        JsonArray array = payload.getAsJsonArray();
+        WifiRecord[] records = new WifiRecord[array.size()];
+        Gson gson = wifiGson();
+        for (int i = 0; i < array.size(); i++) {
+            JsonElement element = array.get(i);
+            if (!element.isJsonObject()) throw new IllegalArgumentException("INVALID_WIFI_RECORD");
+            JsonObject record = element.getAsJsonObject();
+            WifiConfiguration config = gson.fromJson(record, WifiConfiguration.class);
+            if (config == null || config.SSID == null || config.SSID.trim().isEmpty()
+                    || config.allowedKeyManagement == null) {
                 throw new IllegalArgumentException("INVALID_WIFI_RECORD");
+            }
+            JsonElement names = record.get(KEY_MGMT_NAMES);
+            if (names != null && !names.isJsonArray()) throw new IllegalArgumentException("INVALID_WIFI_RECORD");
+            records[i] = new WifiRecord(config, names == null ? null : names.getAsJsonArray());
         }
-        return configs;
+        return records;
     }
 
     private static String validateNetworks(String path) throws Exception {
-        WifiConfiguration[] networks = readNetworks(path);
+        WifiRecord[] records = readNetworks(path);
+        String[] known = keyManagementNames();
         int compatible = 0;
-        for (WifiConfiguration config : networks) if (supportedSecurity(config)) compatible++;
-        return "WIFI_VALID records=" + networks.length + " supported=" + compatible
-                + " unsupported=" + (networks.length - compatible);
+        for (WifiRecord record : records) {
+            if (prepareSecurity(record, known, true) == null) compatible++;
+        }
+        return "WIFI_VALID records=" + records.length + " supported=" + compatible
+                + " unsupported=" + (records.length - compatible);
     }
 
-    private static boolean supportedSecurity(WifiConfiguration config) throws Exception {
-        String[] known=(String[])WifiConfiguration.KeyMgmt.class.getField("strings").get(null);
-        return known.length>0 && !config.allowedKeyManagement.isEmpty() && config.allowedKeyManagement.nextSetBit(known.length)<0;
+    private static String[] keyManagementNames() throws ReflectiveOperationException {
+        return (String[]) WifiConfiguration.KeyMgmt.class.getField("strings").get(null);
+    }
+
+    private static String prepareSecurity(WifiRecord record, String[] known, boolean supportsSae) {
+        WifiConfiguration network = record.network;
+        BitSet bits = network.allowedKeyManagement;
+        if (record.keyManagementNames != null) {
+            bits = new BitSet();
+            for (JsonElement item : record.keyManagementNames) {
+                if (!item.isJsonPrimitive() || !item.getAsJsonPrimitive().isString()) {
+                    return "UNSUPPORTED_SECURITY";
+                }
+                String name = item.getAsString();
+                if ("SAE".equals(name) && !supportsSae) return "WPA3_SAE_UNSUPPORTED";
+                int position = Arrays.asList(known).indexOf(name);
+                if (position < 0) return "UNSUPPORTED_SECURITY";
+                bits.set(position);
+            }
+        } else if (known.length > 8 && !"SAE".equals(known[8])
+                && bits.cardinality() == 1 && bits.get(8) && network.preSharedKey != null) {
+            // Vendor tables can use 8 for FILS where other frameworks use 8 for SAE.
+            // A legacy record with only that bit and a password has no reliable identity.
+            return "LEGACY_KEY_MANAGEMENT_AMBIGUOUS";
+        }
+        if (bits.isEmpty() || bits.nextSetBit(known.length) >= 0) return "UNSUPPORTED_SECURITY";
+        int sae = Arrays.asList(known).indexOf("SAE");
+        if (!supportsSae && sae >= 0 && bits.get(sae)) return "WPA3_SAE_UNSUPPORTED";
+        network.allowedKeyManagement = bits;
+        return null;
+    }
+
+    private static boolean saeSupported(android.net.wifi.WifiManager manager) {
+        try {
+            return Boolean.TRUE.equals(manager.getClass().getMethod("isWpa3SaeSupported").invoke(manager));
+        } catch (NoSuchMethodException unavailable) {
+            // A known key name alone does not establish hardware WPA3 support.
+            return false;
+        } catch (ReflectiveOperationException | RuntimeException unknown) {
+            // Let WifiManager decide when the feature query itself is unavailable.
+            return true;
+        }
     }
 
     // Emit only structural facts and fixed reason codes: never SSIDs, keys or raw logcat.
@@ -232,20 +316,28 @@ public class NetworkUtil {
         try {
             int status = 0;
             String jsonPath = args[1];
+            boolean streamSummary = "-".equals(jsonPath);
             Context ctx = HiddenApiHelper.getContext();
             WifiManagerHidden wifiManager = Refine.unsafeCast(ctx.getSystemService(Context.WIFI_SERVICE));
             Set<Integer> networkIds = new HashSet<>();
             try {
-                WifiConfiguration[] networks = readNetworks(jsonPath);
+                WifiRecord[] records = readNetworks(jsonPath);
+                String[] known = keyManagementNames();
                 android.net.wifi.WifiManager manager=Refine.unsafeCast(wifiManager);
                 int wifiState=manager.getWifiState();
-                DiagnosticInfo.write("WIFI_RESTORE_STATE sdk="+Build.VERSION.SDK_INT+" uid="+android.os.Process.myUid()+" wifiState="+wifiState+" records="+networks.length);
-                int recordIndex=0;
-                for (WifiConfiguration network : networks) {
+                DiagnosticInfo.write("WIFI_RESTORE_STATE sdk="+Build.VERSION.SDK_INT+" uid="+android.os.Process.myUid()+" wifiState="+wifiState+" records="+records.length);
+                boolean supportsSae = saeSupported(manager);
+                int recordIndex=0, restored=0, unsupported=0, failed=0;
+                for (WifiRecord record : records) {
                     recordIndex++;
+                    WifiConfiguration network = record.network;
                     try {
-                        if(!supportedSecurity(network)) {
-                            System.err.println("WIFI_SKIPPED reason=UNSUPPORTED_SECURITY"); status=1; continue;
+                        String reason = prepareSecurity(record, known, supportsSae);
+                        if (reason != null) {
+                            System.err.println("WIFI_SKIPPED index="+recordIndex+" reason="+reason);
+                            unsupported++;
+                            status=1;
+                            continue;
                         }
                         int networkId = network.networkId;
                         network.networkId = -1;
@@ -257,19 +349,24 @@ public class NetworkUtil {
                             manager.getClass().getMethod("allowAutojoin",int.class,boolean.class).invoke(manager,restoredId,autojoin);
                         }
                         if(Build.VERSION.SDK_INT<26 && !manager.saveConfiguration())throw new IllegalStateException("SAVE_NETWORK_FAILED");
+                        restored++;
                         if (!networkIds.contains(networkId)) {
                             networkIds.add(networkId);
-                            System.out.println(network.SSID + " restored");
+                            if (!streamSummary) System.out.println(network.SSID + " restored");
                             human("WiFi項目已還原: " + network.SSID);
                         }
                     } catch (Exception e) {
                         human("WiFi操作失敗: " + e.getMessage());
                         System.err.println("WIFI_RESTORE_RECORD index="+recordIndex);
                         commandError("restoreNetworks.item", e);
+                        failed++;
                         status = 1;
                     }
 
                 }
+                System.out.println("WIFI_RESTORE_SUMMARY "+restored+" "+unsupported+" "+failed);
+                // The caller handles item results from the summary and the transfer via pipefail.
+                if (streamSummary) status = 0;
             } catch (Exception e) {
                 human("WiFi操作失敗: " + e.getMessage());
                 commandError("restoreNetworks.payload", e);
