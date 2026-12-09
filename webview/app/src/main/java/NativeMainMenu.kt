@@ -347,19 +347,18 @@ internal fun validateNativeMenu(menu:JSONObject?) {
                               if(r.optString("description").isNotEmpty())BasicText(r.optString("description"),style=controlStyle(13,false,true))
                           }
                       }
-                      Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                      FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
                           options.forEach { opt ->
                               val optVal=opt.getString("value")
                               val optLabel=opt.getString("label")
                               val selectedOpt=optVal==currentVal
                               val optEnabled=chipEnabled&&!opt.optBoolean("disabled")
                               val shape=RoundedCornerShape(12.dp)
-                              val chipWeight=optLabel.length.coerceIn(2,6)*.32f+.36f
-                              Box(Modifier.weight(chipWeight).clip(shape)
+                              Box(Modifier.clip(shape)
                                   .background(if(selectedOpt)chipActiveBg else chipIdleBg)
                                   .then(if(selectedOpt)Modifier.border(1.5.dp,chipAccent,shape) else Modifier)
                                   .clickable(enabled=optEnabled){if(!selectedOpt)send("value",r.getString("id"),optVal)}
-                                  .padding(horizontal=4.dp,vertical=9.dp),contentAlignment=Alignment.Center){
+                                  .padding(horizontal=12.dp,vertical=9.dp),contentAlignment=Alignment.Center){
                                   BasicText(optLabel,style=controlStyle(12,selectedOpt).copy(color=if(selectedOpt)chipActiveFg else controlText.copy(alpha=if(optEnabled).85f else .4f)),maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                               }
                           }
