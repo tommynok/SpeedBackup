@@ -30,7 +30,7 @@ internal class NativePickerController(private val session:NativeSession,private 
     fun model()=obj(
         "session" to identity,
         "selectionRevision" to revision,
-        "title" to if(multi)"選擇備份資料夾" else if(files)"選擇應用清單檔案" else "選擇備份目的地",
+        "title" to if(multi)(if(NativeLanguage.get()=="ru")"選擇要備份的資料夾" else "選擇備份資料夾") else if(files)"選擇應用清單檔案" else "選擇備份目的地",
         "multi" to multi,
         "files" to files,
         "filtered" to filtered,

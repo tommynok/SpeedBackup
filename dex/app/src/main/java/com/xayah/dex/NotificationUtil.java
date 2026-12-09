@@ -817,6 +817,7 @@ public class NotificationUtil extends BaseUtil {
                     .replace("排程備份", "Автобэкап")
                     .replace("已略過，條件未達成", "Пропущено: условия не выполнены")
                     .replace("無法啟動，請檢查是否有工作正在執行", "Не удалось запустить: проверьте активные задачи")
+                    .replace("備份結束（曾解凍，一致性未驗證）", "Бэкап завершён (была разморозка, целостность не проверена)")
                     .replace("備份結束", "Бэкап завершён")
                     .replace("恢復結束", "Восстановление завершено")
                     .replace(" · 剩餘 ", " · Осталось ")
@@ -1250,7 +1251,12 @@ public class NotificationUtil extends BaseUtil {
 
         String display(String value) {
             if (value == null) return null;
-            return notificationText(value, language != null && !language.isEmpty() ? language : System.getenv("SPEEDBACKUP_UI_LANGUAGE"));
+            String lang = language;
+            if (lang == null || lang.isEmpty() || "TW".equals(lang) || "CN".equals(lang)) {
+                String envLang = System.getenv("SPEEDBACKUP_UI_LANGUAGE");
+                if (envLang != null && !envLang.isEmpty()) lang = envLang;
+            }
+            return notificationText(value, lang);
         }
 
         boolean hasContent() {

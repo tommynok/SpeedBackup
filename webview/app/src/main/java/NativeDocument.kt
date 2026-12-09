@@ -502,13 +502,15 @@ internal fun consolePrefetchEdge(direction:Int,before:Long,after:Long,viewport:I
                     val errTint=if(isDarkSurface)Color(0xFFF87171) else Color(0xFFDC2626)
                     val warnTint=if(isDarkSurface)Color(0xFFFBBF24) else Color(0xFFD97706)
                     Column(Modifier.fillMaxSize()){
-                        Row(
+                        FlowRow(
                             Modifier.fillMaxWidth().padding(start=16.dp,end=10.dp,top=6.dp,bottom=4.dp),
-                            verticalAlignment=Alignment.CenterVertically,
-                            horizontalArrangement=Arrangement.SpaceBetween
+                            horizontalArrangement=Arrangement.SpaceBetween,
+                            verticalArrangement=Arrangement.spacedBy(4.dp)
                         ){
-                            BasicText(NativeLanguage.text(context,"即時執行日誌"),style=surfaceStyle.text(12,true).copy(color=surfaceStyle.muted))
-                            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                            Box(Modifier.heightIn(min=36.dp),contentAlignment=Alignment.CenterStart){
+                                BasicText(NativeLanguage.text(context,"即時執行日誌"),maxLines=1,softWrap=false,style=surfaceStyle.text(12,true).copy(color=surfaceStyle.muted))
+                            }
+                            FlowRow(horizontalArrangement=Arrangement.spacedBy(4.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
                                 if(logs.isNotEmpty()&&(anomalyEntries.isNotEmpty()||onlyAnomalies||anomalyScanning)){
                                     Box(
                                         Modifier.heightIn(min=36.dp)
@@ -519,7 +521,7 @@ internal fun consolePrefetchEdge(direction:Int,before:Long,after:Long,viewport:I
                                         Box(Modifier.clip(RoundedCornerShape(999.dp)).background(if(onlyAnomalies)Color(0xFFEF4444).copy(alpha=.16f) else surfaceStyle.text.copy(alpha=.07f)).padding(horizontal=10.dp,vertical=5.dp)){
                                             val suffix=if(anomalyScanning)"…" else ""
                                             val label=if(onlyAnomalies)"${NativeLanguage.text(context,"顯示全部")} ($totalLogRows)" else "${NativeLanguage.text(context,"僅異常")} (${anomalyEntries.size}$suffix)"
-                                            BasicText(label,style=surfaceStyle.text(11,true).copy(color=if(onlyAnomalies)errTint else surfaceStyle.muted,fontFeatureSettings="tnum"))
+                                            BasicText(label,maxLines=1,softWrap=false,style=surfaceStyle.text(11,true).copy(color=if(onlyAnomalies)errTint else surfaceStyle.muted,fontFeatureSettings="tnum"))
                                         }
                                     }
                                 }
@@ -536,13 +538,13 @@ internal fun consolePrefetchEdge(direction:Int,before:Long,after:Long,viewport:I
                                         contentAlignment=Alignment.Center
                                     ){
                                         Box(Modifier.clip(RoundedCornerShape(999.dp)).background(surfaceStyle.text.copy(alpha=.07f)).padding(horizontal=10.dp,vertical=5.dp)){
-                                            BasicText(NativeLanguage.text(context,"複製"),style=surfaceStyle.text(11,true).copy(color=surfaceStyle.muted))
+                                            BasicText(NativeLanguage.text(context,"複製"),maxLines=1,softWrap=false,style=surfaceStyle.text(11,true).copy(color=surfaceStyle.muted))
                                         }
                                     }
                                 }
                                 if(following&&!historyActive){
                                     Box(Modifier.heightIn(min=36.dp).padding(horizontal=4.dp),contentAlignment=Alignment.Center){
-                                        BasicText(NativeLanguage.text(context,"自動捲動中"),style=surfaceStyle.text(11,true).copy(color=style.accent))
+                                        BasicText(NativeLanguage.text(context,"自動捲動中"),maxLines=1,softWrap=false,style=surfaceStyle.text(11,true).copy(color=style.accent))
                                     }
                                 }else{
                                     Box(
@@ -558,7 +560,7 @@ internal fun consolePrefetchEdge(direction:Int,before:Long,after:Long,viewport:I
                                         contentAlignment=Alignment.Center
                                     ){
                                         Box(Modifier.clip(RoundedCornerShape(999.dp)).background(style.accent.copy(alpha=.15f)).padding(horizontal=11.dp,vertical=5.dp)){
-                                            BasicText("↓ ${NativeLanguage.text(context,"回到底部")}",style=surfaceStyle.text(11,true).copy(color=style.accent))
+                                            BasicText("↓ ${NativeLanguage.text(context,"回到底部")}",maxLines=1,softWrap=false,style=surfaceStyle.text(11,true).copy(color=style.accent))
                                         }
                                     }
                                 }

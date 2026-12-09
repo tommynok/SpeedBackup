@@ -610,6 +610,7 @@ fn service(dir:&Path,entry:&Path,args:&[String])->io::Result<i32>{
     // A headless start may continue without a view; later OPEN requires a verified invoker.
     std::env::set_var("SPEEDBACKUP_CONSOLE_DIR",dir);
     std::env::set_var("SPEEDBACKUP_CONSOLE_URL",&url);
+    std::env::set_var("SPEEDBACKUP_UI_LANGUAGE",web_language(None).unwrap_or_else(|_|"ru".into()));
     // Bind only menu start.sh entries, never a single-app/action wrapper.
     // The wrapper's declared mode distinguishes backup and restore even after a directory rename.
     std::env::remove_var("SPEEDBACKUP_SHORTCUT_ENTRY");std::env::remove_var("SPEEDBACKUP_SHORTCUT_MODE");
