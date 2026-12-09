@@ -363,7 +363,7 @@ internal data class SplashIconBounds(val x: Int, val y: Int, val width: Int, val
                                 NativeComponentCard(style, card, ink) {
                                     SelectionContainer {
                                         BasicText(
-                                            details,
+                                            details.lines().joinToString("\n") { tr(it) },
                                             Modifier.fillMaxWidth().heightIn(max = 160.dp)
                                                 .verticalScroll(rememberScrollState()).padding(14.dp),
                                             style = nativeTextStyle(muted, 12.sp).copy(fontFamily = FontFamily.Monospace)
