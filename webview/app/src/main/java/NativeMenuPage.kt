@@ -1227,7 +1227,7 @@ internal class NativeMenuPage(private val session:NativeSession):NativePage {
             nodes+=controls.button("source","檢視原始碼"){session.openLink(projectUrl)}.put("navigation",true).put("iconKey","source")
         }else if(legal=="daemons"){
             val schedStatus=menu.optJSONObject("schedule")?:scheduleData.takeIf{it.length()>0}
-            nodes+=nativeDaemonStatusNodes(controls,health,menu.optBoolean("healthEnabled"),schedStatus){if(healthTransport==null)startHealth() else refreshHealth();if(menu.optBoolean("idleMain")){refreshSchedule();session.emit()}}
+            nodes+=nativeDaemonStatusNodes(controls,session.catalog,health,menu.optBoolean("healthEnabled"),schedStatus){if(healthTransport==null)startHealth() else refreshHealth();if(menu.optBoolean("idleMain")){refreshSchedule();session.emit()}}
         }else{
             nodes+=controls.input("license:search","搜尋開源許可",search){search=it.take(200);session.emit()}
             for((i,item) in (licenses?.optJSONArray("entries")?:JSONArray()).modelObjects().withIndex()){
