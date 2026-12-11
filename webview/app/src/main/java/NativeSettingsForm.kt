@@ -40,6 +40,8 @@ internal class NativeSettingsForm(context:Context,private val catalog:NativeCata
     private val paths=setOf("Custom_path","Output_path","list_location")
     private val lists=setOf("blacklist","whitelist","system")
     private val ranges=mapOf("Zstd_level" to Triple(1,22,6),"Zstd_threads" to Triple(0,256,0),"Zstd_small_threads" to Triple(0,256,1))
+    // Chip words are section aliases: Russian case endings break plain substring matching.
+    private val quickTerms=linkedMapOf("遠端" to listOf("遠端連線","遠端傳輸"),"壓縮" to listOf("壓縮與封裝"),"路徑" to listOf("路徑與清單"),"恢復" to listOf("恢復設定"))
     // null = pending, empty = unavailable (retain the editable fallback).
     var users:List<String>?=null
     var connectionSetup=false
@@ -75,7 +77,9 @@ internal class NativeSettingsForm(context:Context,private val catalog:NativeCata
         val protocol=fields.firstOrNull{it.optString("key")=="remote_type"}?.optString("value").orEmpty()
         val compact=connectionSetup&&protocol in setOf("smb","webdav")
         val showSearch=!connectionSetup&&fields.size>10
-        val query=if(showSearch)searchQuery.trim().lowercase() else ""
+        fun fold(s:String)=s.lowercase().replace('ё','е')
+        val query=if(showSearch)fold(searchQuery.trim()) else ""
+        val quick=if(query.isEmpty())null else quickTerms.entries.firstOrNull{fold(catalog.text(it.key,NativeLanguage.get()).trim())==query}?.value?.toSet()
         val visible=if(compact)fields.filter{it.optString("key") in (if(authSetup)setOf("${protocol}_remote_user","${protocol}_remote_pass")else setOf("${protocol}_url","${protocol}_remote_user","${protocol}_remote_pass"))}else fields
         for(f in visible){
             val key=f.getString("key");if(key in setOf("Shell_LANG","remote_smb_identity","remote_webdav_identity"))continue;val value=f.getString("value");val label=catalog.label(key)
@@ -99,8 +103,11 @@ internal class NativeSettingsForm(context:Context,private val catalog:NativeCata
                 else->"一般設定"
             }
             if(query.isNotEmpty()){
-                val helpText=catalog.help(key)
-                if(!label.lowercase().contains(query)&&!category.lowercase().contains(query)&&!key.lowercase().contains(query)&&!helpText.lowercase().contains(query))continue
+                val sectionHit=if(quick!=null)category in quick else category.lowercase().contains(query)||fold(catalog.text(category,NativeLanguage.get())).contains(query)
+                if(!sectionHit){
+                    val helpText=catalog.help(key)
+                    if(!fold(label).contains(query)&&!key.lowercase().contains(query)&&!fold(helpText).contains(query))continue
+                }
             }
             val rows=groups.getOrPut(category){mutableListOf()}
             val id="settings:$mode:$key"
@@ -152,12 +159,12 @@ internal class NativeSettingsForm(context:Context,private val catalog:NativeCata
         val out=mutableListOf<JSONObject>()
         if(showSearch){
             out+=c.input("settings:$mode:search","搜尋設定",searchQuery,{searchQuery=it;change()}).put("inGroup",true).put("search",true).put("placeholder","搜尋設定名稱或說明…")
-            val quickTerms=listOf("遠端","壓縮","路徑","恢復")
             val quickChildren=mutableListOf<JSONObject>()
-            for(term in quickTerms){
-                val active=searchQuery.trim()==term
+            for((term,_) in quickTerms){
+                val word=catalog.text(term,NativeLanguage.get()).trim()
+                val active=word.isNotEmpty()&&fold(word)==query
                 quickChildren+=c.button("settings:$mode:quick:$term",term){
-                    searchQuery=if(active)"" else term
+                    searchQuery=if(active)"" else word
                     change()
                 }.put("selected",active)
             }
