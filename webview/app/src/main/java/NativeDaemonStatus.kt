@@ -29,7 +29,7 @@ internal fun nativeDaemonStatusNodes(controls:NativeControls,catalog:NativeCatal
                 val running=schedule.optBoolean("daemonRunning")
                 val enabled=schedule.optBoolean("enabled")
                 val time=schedule.optString("time","03:00").ifBlank{"03:00"}
-                val label=if(running)"執行中" else "未啟動"
+                val label=if(running)"運行中" else "未啟動"
                 val pillState=when{
                     running->"running"
                     enabled->"offline"
@@ -48,11 +48,11 @@ internal fun nativeDaemonStatusNodes(controls:NativeControls,catalog:NativeCatal
             val state=if(unknown)"unknown" else row?.optString("status","unknown")?:"unknown"
             val reason=if(unknown)"monitor_stopped" else row?.optString("reason").orEmpty()
             val label=when(state){
-                "ready"->if(row?.optString("verification")=="handshake")"正常回應" else "執行中"
+                "ready"->if(row?.optString("verification")=="handshake")"正常回應" else "運行中"
                 "idle"->"未啟動"
                 "checking"->"檢查中"
                 "offline"->when(reason){"timeout"->"無回應";"process_exited"->"已結束";else->"異常"}
-                else->"無法確認"
+                else->"未知"
             }
             val details=mutableListOf<String>()
             if(name=="RootDaemon")details+=t("整合 Hidden API、AppState、通知與程序觀察")

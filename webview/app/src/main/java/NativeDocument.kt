@@ -1754,6 +1754,7 @@ internal fun formatBytesShort(bytes:Long):String {
             val right=children.filter{it.optString("kind") !in setOf("input","range")}
             val stacked=right.size>1
             val toggleOnly=right.size==1&&right[0].optString("layout")=="toggle"
+            val pillOnly=right.size==1&&right[0].optString("statusPill").isNotEmpty()
             val rowSurface=nativeSurface(s.card,rowShape(n,s,18))
             Column(Modifier.fillMaxWidth().then(if(s.grouped)Modifier else rowSurface.modifier.background(rowSurface.color,rowShape(n,s,18))).padding(start=16.dp,end=16.dp,top=10.dp,bottom=10.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(if(LocalNativeMaterial.current)16.dp else 8.dp)) {
@@ -1762,7 +1763,7 @@ internal fun formatBytesShort(bytes:Long):String {
                         if(single?.optString("kind")!="range")BasicText(n.getString("label"),style=s.text(17,true))
                         if(n.getString("detail").trim().isNotBlank())BasicText(n.getString("detail").trim(),style=s.text(14).copy(color=s.muted))
                     }
-                    if(right.isNotEmpty()&&!stacked)Column(if(toggleOnly)Modifier.wrapContentWidth(Alignment.End) else Modifier.weight(.35f),horizontalAlignment=Alignment.End,verticalArrangement=Arrangement.spacedBy(6.dp)){for(c in right)key(c.getString("id")){NativeNode(c,s.copy(compact=true),send)}}
+                    if(right.isNotEmpty()&&!stacked)Column(if(toggleOnly||pillOnly)Modifier.wrapContentWidth(Alignment.End) else Modifier.weight(.35f),horizontalAlignment=Alignment.End,verticalArrangement=Arrangement.spacedBy(6.dp)){for(c in right)key(c.getString("id")){NativeNode(c,s.copy(compact=true),send)}}
                 }
                 if(stacked)Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(6.dp)){
                     for(c in right)key(c.getString("id")){NativeNode(c,s.copy(compact=true),send)}
