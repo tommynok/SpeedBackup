@@ -66,20 +66,20 @@ fn main() {
 set -eu
 TMPDIR=$PWD; _APP_CONFIRMED_FIELDS=' apk user_de'; _APP_GUARD_REJECTIONS=1
 _backup_guard_invalid() { return 1; }; _remote_stream_fatal_active() { return 1; }; _speed_debug_log() { :; }
-_appdetails_bundle_seed_state_file() { echo state; }; _appdetails_bundle_seed_app_list_file() { echo names; }
+
 _appdetails_bundle_remote_json_path() { echo seed; }; _appdetails_bundle_mark_dirty() { echo dirty >> report; }
 _speedscan_cmd() { [[ "$*" = 'profile stage-published-fields seed current Q com.q.app  apk user_de' ]]; }
-printf 'Q\n' > .stream_failed; printf ok > seed; printf ok > current; printf 'ok\n' >state; printf 'Q\n' >names
+printf 'Q\n' > .stream_failed; printf ok > seed; printf ok > current; printf 'ok\n' >.appdetails_bundle_seed_state; printf 'Q\n' >.appdetails_bundle_seed_apps.lst
 _appdetails_stage_confirmed_siblings Q com.q.app current || exit 1
 [[ $(cat report) = dirty ]] || exit 2
 : > report
 _APP_PARTIAL_UNCERTAIN=1; if _appdetails_stage_confirmed_siblings Q com.q.app current; then exit 3; fi; _APP_PARTIAL_UNCERTAIN=0
 echo Q >> .stream_failed; if _appdetails_stage_confirmed_siblings Q com.q.app current; then exit 4; fi
-printf 'Q\n' > .stream_failed; echo missing > state
+printf 'Q\n' > .stream_failed; echo missing > .appdetails_bundle_seed_state
 if _appdetails_stage_confirmed_siblings Q com.q.app current; then exit 5; fi
-echo ok > state; echo Other > names
+echo ok > .appdetails_bundle_seed_state; echo Other > .appdetails_bundle_seed_apps.lst
 if _appdetails_stage_confirmed_siblings Q com.q.app current; then exit 6; fi
-echo Q > names; SPEEDBACKUP_STOP_REQUESTED=1
+echo Q > .appdetails_bundle_seed_apps.lst; SPEEDBACKUP_STOP_REQUESTED=1
 if _appdetails_stage_confirmed_siblings Q com.q.app current; then exit 7; fi
 [[ ! -s report ]] || exit 8
 '''

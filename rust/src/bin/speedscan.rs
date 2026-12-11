@@ -10446,7 +10446,22 @@ pub(crate) fn file_rpc_dispatch(args: &[String]) -> i32 {
         Some("internal-tree-clear") => internal_tree::command(&args[1..]),
         Some("internal-tree-clear-quiet") => internal_tree::quiet_command(&args[1..], false),
         Some("internal-tree-clear-if-gone") => internal_tree::quiet_command(&args[1..], true),
+        Some("internal-tree-clear-frozen") => internal_tree::frozen_command(&args[1..]),
+        Some("uid-frozen-check") => crate::procwait::verify_uid_frozen_command(&args[1..]),
+        Some("uid-frozen-snapshot") => crate::procwait::snapshot_uid_frozen_command(&args[1..]),
+        Some("uid-frozen-continuity") => crate::procwait::verify_uid_frozen_continuity_command(&args[1..]),
+        Some("pkg-gone-check") => crate::procwait::verify_pkg_gone_command(&args[1..], false),
+        Some("pkg-gone-if-gone") => crate::procwait::verify_pkg_gone_command(&args[1..], true),
         Some("app-permissions") => android_policy::command(&args[1..], "permissions"),
+        Some("app-permissions-verify") if args.len() == 7 => {
+            let Ok(api) = args[6].parse::<u32>() else { return 2; };
+            if api < 26 { return 2; }
+            let Some(parent) = std::path::Path::new(&args[3]).parent().and_then(|p| p.to_str()) else { return 2; };
+            let rc = android_policy::command(&args[1..5], "permissions");
+            if rc != 0 { return rc; }
+            tar_source::verify_command(parent, &args[5], "keep",
+                &format!("android:{}:{}:{api}", args[1], args[2]), "ignore")
+        },
         Some("external-tree-check") => external_tree::command(&args[1..], false),
         Some("external-tree-clear") => external_tree::command(&args[1..], true),
         Some("external-policy-fused") => external_policy::fused_command(&args[1..]),
@@ -10500,7 +10515,8 @@ pub(crate) fn run() {
     let args: Vec<String> = argv_utf8_or_exit();
     let rc = match args.get(1).map(|s| s.as_str()) {
         Some("file-transfer-metrics") => payload_stats::file_transfer_command(&args[2..]),
-        Some("capacity-pipe-setup") if args.len()==2 => live_query::configure_capacity_pipe(),
+        Some("capacity-pipe-setup") if args.len()==2 => live_query::configure_capacity_pipe(6),
+        Some("capacity-pipe-setup") if args.len()==3 && args[2]=="stdin" => live_query::configure_capacity_pipe(0),
         Some("live-query") => live_query::run(&args[2..]),
         Some("smb-publisher") => crate::smb_publisher::run(&args[2..]),
         Some("file-daemon") => crate::file_rpc::command(&args[2..]),
@@ -10526,6 +10542,12 @@ pub(crate) fn run() {
         Some("internal-tree-clear") => internal_tree::command(&args[2..]),
         Some("internal-tree-clear-quiet") => internal_tree::quiet_command(&args[2..], false),
         Some("internal-tree-clear-if-gone") => internal_tree::quiet_command(&args[2..], true),
+        Some("internal-tree-clear-frozen") => internal_tree::frozen_command(&args[2..]),
+        Some("uid-frozen-check") => crate::procwait::verify_uid_frozen_command(&args[2..]),
+        Some("uid-frozen-snapshot") => crate::procwait::snapshot_uid_frozen_command(&args[2..]),
+        Some("uid-frozen-continuity") => crate::procwait::verify_uid_frozen_continuity_command(&args[2..]),
+        Some("pkg-gone-check") => crate::procwait::verify_pkg_gone_command(&args[2..], false),
+        Some("pkg-gone-if-gone") => crate::procwait::verify_pkg_gone_command(&args[2..], true),
         Some("external-tree-clear") => external_tree::command(&args[2..],true),
         Some("external-policy-fused") => external_policy::fused_command(&args[2..]),
         Some("external-policy-repair") => external_policy::command(&args[2..]),
@@ -10562,6 +10584,10 @@ pub(crate) fn run() {
         Some("diagnostic-snapshot") => diagnostic_session::snapshot_command(&args[2..]),
         Some("diagnostic-init") => diagnostic_session::init_command(&args[2..]),
         Some("diagnostic-prune") => debug_archive::prune_command(&args[2..]),
+        Some("check-restore-stream-size") if args.len() == 3 => args[2]
+            .parse::<u64>()
+            .map(tar_source::check_restore_stream_size)
+            .unwrap_or(1),
         Some("check-stream-size") if args.len() == 3 => {
             match (args[2].parse::<u64>(), std::io::copy(&mut std::io::stdin().lock(), &mut std::io::stdout().lock())) {
                 (Ok(expected), Ok(actual)) if expected == actual => 0,
@@ -10758,7 +10784,7 @@ pub(crate) fn run() {
         Some("restore-ssaid-plan") if args.len() == 4 => profile::restore_ssaid_plan(&args[2], &args[3]),
         Some("restore-ssaid-batch") if args.len() == 3 => profile::restore_ssaid_batch(&args[2]),
         Some("json") => profile::json_run(&args),
-        Some("payload-presence" | "frame-stream") => workflow::run(&args),
+        Some("payload-presence" | "frame-stream" | "resume-receipt" | "resume-match" | "resume-payloads" | "webdav-upload-stats") => workflow::run(&args),
         Some("profile") => profile::run(&args),
         Some("appdetails-summary-map") if args.len() >= 4 => cmd_appdetails_summary_map(&args),
         Some("appstate-match-map") if args.len() >= 5 => cmd_appstate_match_map(&args),
@@ -10770,6 +10796,9 @@ pub(crate) fn run() {
         Some("appdetails-seed-index") if args.len() >= 5 => cmd_appdetails_seed_index(&args),
         Some("tar-source-manifest") if args.len() == 4 => tar_source::capture_command(&args[2], &args[3], false),
         Some("tar-source-gated") if args.len() == 4 => tar_source::capture_command(&args[2], &args[3], true),
+        Some("restore-zstd-source") if args.len() == 5 => {
+            tar_source::decode_gated_command(&args[2], &args[3], &args[4])
+        },
         Some("restore-source-verify") if args.len() == 7 => {
             tar_source::verify_command(&args[2], &args[3], &args[4], &args[5], &args[6])
         }

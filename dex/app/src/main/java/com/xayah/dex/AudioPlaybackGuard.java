@@ -46,7 +46,7 @@ final class AudioPlaybackGuard {
     static String start(int user,String path) {
         try {
             File f=new File(path).getAbsoluteFile(),parent=f.getParentFile();
-            if(parent==null || !parent.isDirectory() || !f.getCanonicalPath().equals(f.getPath())) throw new IllegalArgumentException("path");
+            if(parent==null || !parent.isDirectory() || !GuardLifecycle.hostIdentity(f)) throw new IllegalArgumentException("path");
             android.system.StructStat st=Os.stat(parent.getPath());
             if(st.st_uid!=0 || (st.st_mode & 0022)!=0) throw new IllegalArgumentException("private directory required");
             Watch w=watch(user);

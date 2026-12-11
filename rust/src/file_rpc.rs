@@ -175,8 +175,15 @@ fn send(s: &mut UnixStream, id: &str, state: &str, rc: i32, body: &[u8]) -> io::
 }
 fn permitted(args: &[String]) -> bool {
     let count = match args.first().map(String::as_str) {
-        Some("internal-tree-clear") | Some("internal-tree-clear-quiet") | Some("internal-tree-clear-if-gone") => 5,
+        Some("internal-tree-clear")
+        | Some("internal-tree-clear-quiet")
+        | Some("internal-tree-clear-if-gone")
+        | Some("internal-tree-clear-frozen") => 5,
+        Some("uid-frozen-check") => 2,
+        Some("uid-frozen-snapshot") | Some("uid-frozen-continuity") => 3,
+        Some("pkg-gone-check") | Some("pkg-gone-if-gone") => 3,
         Some("app-permissions") => 5,
+        Some("app-permissions-verify") => 7,
         Some("restore-package-maps") => 5,
         Some("external-tree-check")
         | Some("external-tree-clear")
@@ -201,7 +208,7 @@ fn mutation_lease() -> io::Result<Vec<std::fs::File>> {
         }
         let m = fs::symlink_metadata(dir)?;
         if !m.is_dir() || m.uid() != 0 || m.mode() & 0o7777 != mode
-            || fs::canonicalize(dir)? != dir {
+            || !speedbackup_native_rs::host_identity(&dir)? {
             return Err(bad());
         }
         Ok(())
@@ -460,7 +467,7 @@ fn serve(socket: &Path, owner: i32, owner_start: &str) -> io::Result<()> {
     if !meta.is_dir()
         || meta.uid() != 0
         || meta.mode() & 0o777 != 0o700
-        || fs::canonicalize(dir)? != dir
+        || !speedbackup_native_rs::host_identity(&dir)?
     {
         return Err(bad());
     }
@@ -505,6 +512,13 @@ fn serve(socket: &Path, owner: i32, owner_start: &str) -> io::Result<()> {
         signal(2, stop as *const () as usize);
         signal(13, 1);
     }
+    // bind creates the socket path before listen. Publish readiness only after
+    // the listener, permissions and receipt directory are fully initialized.
+    let ready_path = dir.join("listening");
+    let ready = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&ready_path)?;
+    let meta = ready.metadata()?;
+    let _ready_cleanup = SocketCleanup { path: ready_path, dev: meta.dev(), ino: meta.ino() };
+    drop(ready);
     let mut accepted = 0usize;
     let mut policy_cache = super::speedscan::FileContextCache::default();
     while !STOP.load(Ordering::Relaxed) && starttime(owner).ok().as_deref() == Some(owner_start) {
@@ -601,7 +615,7 @@ fn serve(socket: &Path, owner: i32, owner_start: &str) -> io::Result<()> {
             record.write_all(b"not-started\n")?;
             continue;
         }
-        let fresh_exec=policy_cache.prepare(fields[4] == "app-permissions");
+        let fresh_exec=policy_cache.prepare(matches!(fields[4].as_str(), "app-permissions" | "app-permissions-verify"));
         let (state, rc, body) = match speedbackup_native_rs::file_rpc_plan::execute(&fields[4..], |stage| {
             // Revalidate between stages as well: a disconnected owner cannot
             // start a second mutation after the first worker has completed.

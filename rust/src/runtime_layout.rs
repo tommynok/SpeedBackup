@@ -24,7 +24,7 @@ fn directory(p: &Path, uid: u32, mode: Option<u32>) -> io::Result<File> {
     let m = fs::symlink_metadata(p)?;
     if !m.is_dir() || m.uid() != uid || m.mode() & 0o7022 != 0
         || mode.is_some_and(|v| m.mode() & 0o7777 != v)
-        || p.canonicalize()? != p { return Err(defer()); }
+        || !speedbackup_native_rs::host_identity(&p)? { return Err(defer()); }
     let f = OpenOptions::new().read(true)
         .custom_flags(speedbackup_native_rs::O_NOFOLLOW_NATIVE
                       | speedbackup_native_rs::O_NONBLOCK).open(p)?;
@@ -64,6 +64,8 @@ fn validate(ids: &BTreeMap<u32, Identity>) -> io::Result<()> {
     Ok(())
 }
 fn marked(b: &[u8]) -> bool {
+    const ALT: &[u8] = b"/data/data/io.github.yawasau.speedbackup.webview/files/.speedbackup";
+    if b.windows(ALT.len()).any(|w| w==ALT) {return true;}
     [speedbackup_native_rs::host_path!("/.speedbackup").as_bytes(), b"/data/speed_debug", b"com.xayah.dex",
      b"speednative", b"speedscan"].iter()
         .any(|m| b.windows(m.len()).any(|w| w == *m))

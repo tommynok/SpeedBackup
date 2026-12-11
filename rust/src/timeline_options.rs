@@ -2,7 +2,7 @@ use super::*;
 fn root()->io::Result<PathBuf>{
  let root=PathBuf::from(std::env::var_os("SPEEDBACKUP_SELECTION_REPORT").ok_or_else(||err("timeline selection unavailable"))?);
  let m=fs::symlink_metadata(&root)?;
- if !root.is_absolute()||root.canonicalize()?!=root||!m.is_dir()||m.uid()!=0||m.mode()&0o777!=0o700{return Err(err("timeline selection identity"));}Ok(root)
+ if !root.is_absolute()||!speedbackup_native_rs::host_identity(&root)?||!m.is_dir()||m.uid()!=0||m.mode()&0o777!=0o700{return Err(err("timeline selection identity"));}Ok(root)
 }
 pub(super) fn catalog()->io::Result<String>{
  let root=root()?;

@@ -45,6 +45,7 @@ public final class FakeContext extends ContextWrapper {
     @Override public String getOpPackageName() {
         return shellIdentity ? (android.os.Process.myUid()==0 ? "root" : "com.android.shell") : super.getOpPackageName();
     }
+    @androidx.annotation.RequiresApi(31)
     @Override public android.content.AttributionSource getAttributionSource() {
         if(shellIdentity)return new android.content.AttributionSource.Builder(android.os.Process.myUid())
                 .setPackageName(getOpPackageName()).build();

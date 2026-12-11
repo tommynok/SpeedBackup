@@ -986,7 +986,7 @@ public final class AppStateEngine {
         String path = dir.getPath();
         if (!dir.isDirectory()) throw new IllegalArgumentException("output dir not directory");
         File parent = dir.getParentFile() == null ? null : dir.getParentFile().getCanonicalFile();
-        if (parent == null || !(GuardLifecycle.hostFiles("/.r/t").equals(parent.getPath()) || GuardLifecycle.hostFiles("/.speedbackup_tmp").equals(parent.getPath())
+        if (parent == null || !(GuardLifecycle.hostDirectory(parent.getPath(),"/.r/t") || GuardLifecycle.hostDirectory(parent.getPath(),"/.speedbackup_tmp")
                 || "/data/local/tmp".equals(parent.getPath()))
                 || !dir.getName().startsWith(".run_")) {
             throw new SecurityException("output dir outside SpeedBackup run tmpdir");
@@ -2705,6 +2705,10 @@ public final class AppStateEngine {
             JsonObject state = entry.getValue().getAsJsonObject();
             if (!booleanMember(state, "supported", true)
                     || !booleanMember(state, "requested", false)) continue;
+            if (specialAccessUnavailable(entry.getKey(), state)) {
+                report.skippedUnsupported("specialAccess", entry.getKey());
+                continue;
+            }
             int op = savedOp(state, "op");
             if (op == AppOpsManagerHidden.OP_NONE) {
                 report.note("specialAccess", entry.getKey(), ResultCode.UNSUPPORTED, "AppOp unavailable");
@@ -2916,14 +2920,36 @@ public final class AppStateEngine {
                                                       OperationReport report) {
         try {
             int expectedEffective = runtimePermissionExpectedMode(state, op);
-            if (exclusiveAppUid(uid, packageName)) {
-                AppOpsCompat.setRuntimePermissionUidMode(appOps, op, uid, expectedEffective,
+            boolean exclusiveUid = exclusiveAppUid(uid, packageName);
+            if (exclusiveUid) {
+                AppOpsCompat.setRuntimePermissionUidMode(appOps, op, uid, expectedEffective, AppOpsManagerHidden.MODE_DEFAULT,
                         packageName, AppStateEngine::publicOpName);
             } else {
                 AppOpsCompat.setPackageModeIfNeeded(appOps, op, uid, packageName, expectedEffective);
                 report.note(category, key, ResultCode.PARTIAL, "shared UID: preserved other packages' UID mode");
             }
-            int actualEffective = getEffectiveOpMode(appOps, op, uid, packageName);
+            Integer observedEffective = tryGetOpMode(appOps, op, uid, packageName);
+            int actualEffective = observedEffective == null ? AppOpsManagerHidden.MODE_DEFAULT : observedEffective;
+            if (exclusiveUid && observedEffective != null && actualEffective == AppOpsManagerHidden.MODE_DEFAULT
+                    && expectedEffective == AppOpsManagerHidden.MODE_ALLOWED && booleanMember(state, "granted", false)
+                    && ("android.permission.READ_EXTERNAL_STORAGE".equals(key)
+                        || "android.permission.WRITE_EXTERNAL_STORAGE".equals(key))
+                    && Integer.valueOf(AppOpsManagerHidden.MODE_ALLOWED).equals(AppOpsCompat.tryGetDefaultMode(op))
+                    && Integer.valueOf(AppOpsManagerHidden.MODE_DEFAULT).equals(
+                            AppOpsCompat.tryGetExplicitPackageMode(appOps, op, uid, packageName))) {
+                // Only clear a package override that demonstrably masks the restored storage mode.
+                boolean applied = false;
+                try {
+                    appOps.setMode(op, uid, packageName, AppOpsManagerHidden.MODE_ALLOWED);
+                    Integer effective = tryGetOpMode(appOps, op, uid, packageName);
+                    if (Integer.valueOf(expectedEffective).equals(effective)) {
+                        actualEffective = effective;
+                        applied = true;
+                    }
+                } finally {
+                    if (!applied) appOps.setMode(op, uid, packageName, AppOpsManagerHidden.MODE_DEFAULT);
+                }
+            }
             if (reportRestoredLocationConstraint(appOps, uid, packageName, state, op, category, key,
                     expectedEffective, actualEffective, report)) {
                 return; // Waiting/re-writing cannot override a device-wide location switch.
@@ -3009,6 +3035,25 @@ public final class AppStateEngine {
                 && Integer.valueOf(AppOpsManagerHidden.MODE_DEFAULT).equals(nullableIntMember(state, "uidMode"));
     }
 
+    private static boolean installRequestUsesPackageMode(JsonObject state, int op) {
+        int mode = intMember(state, "mode", AppOpsManagerHidden.MODE_DEFAULT);
+        return "android:request_install_packages".equals(publicOpName(op))
+                && "package".equals(stringMember(state, "scope"))
+                && (mode == AppOpsManagerHidden.MODE_ALLOWED || mode == AppOpsManagerHidden.MODE_IGNORED)
+                && Integer.valueOf(mode).equals(nullableIntMember(state, "packageMode"))
+                && Integer.valueOf(AppOpsManagerHidden.MODE_DEFAULT).equals(nullableIntMember(state, "uidMode"))
+                && Integer.valueOf(AppOpsManagerHidden.MODE_ERRORED).equals(AppOpsCompat.tryGetDefaultMode(op));
+    }
+
+    private static boolean backgroundUsesFrameworkDefault(JsonObject state, int op) {
+        String name = publicOpName(op);
+        return ("android:run_in_background".equals(name) || "android:run_any_in_background".equals(name))
+                && Integer.valueOf(AppOpsManagerHidden.MODE_DEFAULT).equals(nullableIntMember(state, "packageMode"))
+                && Integer.valueOf(AppOpsManagerHidden.MODE_ALLOWED).equals(nullableIntMember(state, "uidMode"))
+                && Integer.valueOf(AppOpsManagerHidden.MODE_ALLOWED).equals(nullableIntMember(state, "mode"))
+                && Integer.valueOf(AppOpsManagerHidden.MODE_ALLOWED).equals(AppOpsCompat.tryGetDefaultMode(op));
+    }
+
     private static void restoreScopedAppOp(AppOpsManagerHidden appOps, int uid, String packageName,
                                            JsonObject state, int op, String effectiveField,
                                            String category, String key, boolean mirrorUidWhenUnknown,
@@ -3017,6 +3062,7 @@ public final class AppStateEngine {
             Integer packageMode = nullableIntMember(state, "packageMode");
             Integer uidMode = nullableIntMember(state, "uidMode");
             int expectedEffective = intMember(state, effectiveField, AppOpsManagerHidden.MODE_DEFAULT);
+            boolean packageModeUnmasked = false;
 
             // JSON null means that scope could not be observed, not MODE_DEFAULT. Do not erase an
             // unknown scope. Package mode is restored only when it carries an actual integer.
@@ -3033,9 +3079,52 @@ public final class AppStateEngine {
                         AppStateEngine::publicOpName);
             }
 
-            Integer actualPackage = AppOpsCompat.tryGetPackageModeRaw(appOps, op, uid, packageName);
+            Integer actualPackage = AppOpsCompat.tryGetAppStatePackageMode(appOps, op, uid, packageName);
             Integer actualUid = AppOpsCompat.tryGetUidModeRaw(appOps, op, uid, AppStateEngine::publicOpName);
-            int actualEffective = readEffectiveModeWithRetry(appOps, op, uid, packageName, expectedEffective);
+            Integer observedEffective = tryGetOpMode(appOps, op, uid, packageName);
+            int actualEffective = observedEffective == null ? AppOpsManagerHidden.MODE_DEFAULT : observedEffective;
+            if (observedEffective != null && actualEffective == AppOpsManagerHidden.MODE_DEFAULT && expectedEffective != actualEffective
+                    && "specialAccess".equals(category) && "REQUEST_INSTALL_PACKAGES".equals(key)
+                    && installRequestUsesPackageMode(state, op) && packageMode.equals(actualPackage)
+                    && uidMode.equals(actualUid) && exclusiveAppUid(uid, packageName)) {
+                boolean applied = false;
+                try {
+                    AppOpsCompat.setUidMode(appOps, op, uid, AppOpsManagerHidden.MODE_ERRORED, AppStateEngine::publicOpName);
+                    Integer effective = tryGetOpMode(appOps, op, uid, packageName);
+                    Integer observedUid = AppOpsCompat.tryGetUidModeRaw(appOps, op, uid, AppStateEngine::publicOpName);
+                    if (Integer.valueOf(expectedEffective).equals(effective) && (observedUid == null
+                            || observedUid == AppOpsManagerHidden.MODE_ERRORED)) {
+                        uidMode = AppOpsManagerHidden.MODE_ERRORED;
+                        actualUid = observedUid;
+                        actualEffective = effective;
+                        packageModeUnmasked = true;
+                        applied = true;
+                    }
+                } finally {
+                    if (!applied) AppOpsCompat.setUidMode(appOps, op, uid, uidMode, AppStateEngine::publicOpName);
+                }
+            } else if (observedEffective != null && actualEffective == AppOpsManagerHidden.MODE_DEFAULT && expectedEffective != actualEffective
+                    && "battery".equals(category) && backgroundUsesFrameworkDefault(state, op)
+                    && packageMode.equals(actualPackage) && exclusiveAppUid(uid, packageName)) {
+                boolean applied = false;
+                try {
+                    appOps.setMode(op, uid, packageName, AppOpsManagerHidden.MODE_ALLOWED);
+                    Integer effective = tryGetOpMode(appOps, op, uid, packageName);
+                    Integer observedPackage = AppOpsCompat.tryGetPackageModeOrFrameworkDefault(appOps, op, uid, packageName);
+                    if (Integer.valueOf(expectedEffective).equals(effective)
+                            && Integer.valueOf(AppOpsManagerHidden.MODE_ALLOWED).equals(observedPackage)) {
+                        packageMode = AppOpsManagerHidden.MODE_ALLOWED;
+                        actualPackage = observedPackage;
+                        actualEffective = effective;
+                        applied = true;
+                    }
+                } finally {
+                    if (!applied) appOps.setMode(op, uid, packageName, packageMode);
+                }
+            }
+            if (!modeEquivalent(expectedEffective, actualEffective)) {
+                actualEffective = readEffectiveModeWithRetry(appOps, op, uid, packageName, expectedEffective);
+            }
             // A source UID default (3) can become an explicit overriding row on a
             // destination whose framework default is allow (0). Let package deny win.
             if ("otherAppOp".equals(category) && isPackageRestrictedSettingsDeny(state, op)
@@ -3047,7 +3136,7 @@ public final class AppStateEngine {
                     AppOpsCompat.setUidMode(appOps, op, uid, AppOpsManagerHidden.MODE_ALLOWED, AppStateEngine::publicOpName);
                     actualEffective = readEffectiveModeWithRetry(appOps, op, uid, packageName, expectedEffective);
                     actualUid = AppOpsCompat.tryGetUidModeRaw(appOps, op, uid, AppStateEngine::publicOpName);
-                    actualPackage = AppOpsCompat.tryGetPackageModeRaw(appOps, op, uid, packageName);
+                    actualPackage = AppOpsCompat.tryGetAppStatePackageMode(appOps, op, uid, packageName);
                 } finally {
                     if (actualEffective != expectedEffective || !packageMode.equals(actualPackage)
                             || !Integer.valueOf(AppOpsManagerHidden.MODE_ALLOWED).equals(actualUid)) {
@@ -3063,13 +3152,16 @@ public final class AppStateEngine {
                 // Preserve unknown UID state, especially shared UIDs. Only the
                 // selected package receives the source's effective allow mode.
                 AppOpsCompat.setPackageModeIfNeeded(appOps, op, uid, packageName, expectedEffective);
-                actualPackage = AppOpsCompat.tryGetPackageModeRaw(appOps, op, uid, packageName);
+                actualPackage = AppOpsCompat.tryGetAppStatePackageMode(appOps, op, uid, packageName);
                 actualUid = AppOpsCompat.tryGetUidModeRaw(appOps, op, uid, AppStateEngine::publicOpName);
                 actualEffective = readEffectiveModeWithRetry(appOps, op, uid, packageName, expectedEffective);
                 packageFallback = true;
             }
             boolean packageOk = packageMode == null || nullableModeEquivalent(packageMode, actualPackage);
-            boolean uidOk = uidMode == null || nullableModeEquivalent(uidMode, actualUid);
+            boolean packageEffective = packageModeUnmasked && actualUid == null
+                    && packageOk && expectedEffective == actualEffective;
+            boolean uidOk = uidMode == null || nullableModeEquivalent(uidMode, actualUid)
+                    || packageEffective;
             boolean explicitScopeOk = (packageMode != null || uidMode != null) && packageOk && uidOk;
             boolean effectiveModeMatched = modeEquivalent(expectedEffective, actualEffective);
             boolean defaultNormalized = scopedDefaultEquivalent(op, expectedEffective, actualEffective,
@@ -3094,7 +3186,8 @@ public final class AppStateEngine {
                         + " packageMode=" + String.valueOf(actualPackage)
                         + " uidMode=" + String.valueOf(actualUid)
                         + " packageFallback=" + packageFallback + drift
-                        + (defaultNormalized ? " effectiveConstraint=matching_scopes_target_default" : ""));
+                        + (defaultNormalized ? " effectiveConstraint=matching_scopes_target_default" : "")
+                        + (packageEffective ? " effectiveConstraint=package_install_target_uid_default" : ""));
             } else if ("permissionAppOp".equals(category)
                     && isVendorConstrainedImeCrossProfileAppOp(packageName, key, op, expectedEffective, actualEffective)
                     && packageOk && uidOk) {
@@ -3190,7 +3283,7 @@ public final class AppStateEngine {
         compareInstallState(desired, current, mismatches);
         JsonArray unsupported = new JsonArray();
         comparePermissionState(desired, current, mismatches, effectiveConstraints, unsupported, realPm);
-        compareSpecialAccessState(desired, current, mismatches, effectiveConstraints);
+        compareSpecialAccessState(desired, current, mismatches, effectiveConstraints, unsupported);
         compareOtherAppOpsState(desired, current, mismatches, effectiveConstraints, unsupported, appOps, packageInfo.applicationInfo.uid, packageName);
         if (unsupported.size() > 0) root.add("skippedUnsupported", unsupported);
         compareBatteryState(desired, current, mismatches, effectiveConstraints);
@@ -3458,7 +3551,32 @@ public final class AppStateEngine {
         }
     }
 
-    private static void compareSpecialAccessState(JsonObject desired, JsonObject current, JsonArray mismatches, JsonArray notes) {
+    private static final Set<String> UNAVAILABLE_SPECIAL_ACCESS = ConcurrentHashMap.newKeySet();
+
+    private static boolean specialAccessUnavailable(String key, JsonObject saved) {
+        String name;
+        switch (key) {
+            case "MANAGE_EXTERNAL_STORAGE": name = "android:manage_external_storage"; break;
+            case "SCHEDULE_EXACT_ALARM": name = "android:schedule_exact_alarm"; break;
+            case "USE_FULL_SCREEN_INTENT": name = "android:use_full_screen_intent"; break;
+            default: return false;
+        }
+        if (!name.equals(stringMember(saved, "publicName"))
+                || savedOp(saved, "op") != AppOpsManagerHidden.OP_NONE) return false;
+        if (UNAVAILABLE_SPECIAL_ACCESS.contains(name)) return true;
+        try {
+            if (AppOpsManagerHidden.strOpToOp(name) != AppOpsManagerHidden.OP_NONE) return false;
+        } catch (IllegalArgumentException unsupported) {
+            // The framework recognizes the lookup but rejects this capability.
+        } catch (RuntimeException | LinkageError unavailable) {
+            return false;
+        }
+        UNAVAILABLE_SPECIAL_ACCESS.add(name);
+        return true;
+    }
+
+    private static void compareSpecialAccessState(JsonObject desired, JsonObject current, JsonArray mismatches,
+                                                   JsonArray notes, JsonArray unsupported) {
         JsonObject expected = desired.getAsJsonObject("specialAccess");
         JsonObject actual = current.getAsJsonObject("specialAccess");
         for (Map.Entry<String, JsonElement> entry : expected.entrySet()) {
@@ -3466,6 +3584,10 @@ public final class AppStateEngine {
             JsonObject e = entry.getValue().getAsJsonObject();
             if (!booleanMember(e, "supported", true)
                     || !booleanMember(e, "requested", false)) continue;
+            if (specialAccessUnavailable(entry.getKey(), e)) {
+                unsupported.add("specialAccess." + entry.getKey());
+                continue;
+            }
             JsonObject a = objectMember(actual, entry.getKey());
             if (a == null) {
                 addMismatch(mismatches, "specialAccess." + entry.getKey(), e, null, "missing special access record");
@@ -3541,11 +3663,26 @@ public final class AppStateEngine {
                 // removed the row, which is the correct platform representation.
                 if (isDefaultAppOpRecord(e, "mode")) continue;
                 if (isDerivedEffectiveOtherAppOp(targetOp)) continue;
+                if (absentOtherAppOpMatches(e, targetOp, appOps, uid, packageName)) continue;
                 addMismatch(mismatches, "otherAppOps." + entry.getKey(), e, null, "missing AppOp record");
                 continue;
             }
             compareOpState(mismatches, "otherAppOps." + entry.getKey(), e, a, "mode", notes);
         }
+    }
+
+    private static boolean absentOtherAppOpMatches(JsonObject expected, int op,
+                                                       AppOpsManagerHidden appOps, int uid, String packageName) {
+        Integer expectedMode = nullableIntMember(expected, "mode");
+        Integer expectedPackage = nullableIntMember(expected, "packageMode");
+        Integer expectedUid = nullableIntMember(expected, "uidMode");
+        if (expectedMode == null || expectedPackage == null || expectedUid == null) return false;
+        if (!expectedPackage.equals(AppOpsCompat.tryGetPackageModeOrFrameworkDefault(appOps, op, uid, packageName))
+                || !expectedUid.equals(AppOpsCompat.tryGetUidModeRaw(appOps, op, uid, AppStateEngine::publicOpName))) {
+            return false;
+        }
+        // The sparse package list can omit an op whose effective mode comes from its UID switch.
+        return expectedMode.equals(tryGetOpMode(appOps, op, uid, packageName));
     }
 
     private static void compareBatteryState(JsonObject desired, JsonObject current, JsonArray mismatches, JsonArray notes) {
@@ -3621,6 +3758,12 @@ public final class AppStateEngine {
             Integer e = nullableIntMember(expected, "packageMode");
             Integer a = nullableIntMember(actual, "packageMode");
             packageOk = nullableModeEquivalent(e, a);
+            if (!packageOk && path.startsWith("batterySettings.") && backgroundUsesFrameworkDefault(expected, op)
+                    && Integer.valueOf(AppOpsManagerHidden.MODE_ALLOWED).equals(a)
+                    && intMember(actual, effectiveField, -1) == AppOpsManagerHidden.MODE_ALLOWED) {
+                packageOk = true;
+                addEffectiveConstraint(notes, path + ".packageMode", e, a, "background_target_package_default");
+            }
             if (!packageOk) {
                 addMismatch(mismatches, path + ".packageMode", e, a, "package mode mismatch");
             }
@@ -3636,6 +3779,13 @@ public final class AppStateEngine {
                     && intMember(actual, effectiveField, -1) == AppOpsManagerHidden.MODE_ERRORED) {
                 uidOk = true;
                 addEffectiveConstraint(notes, path + ".uidMode", e, a, "package_deny_target_uid_default");
+            }
+            if (!uidOk && "specialAccess.REQUEST_INSTALL_PACKAGES".equals(path) && packageOk
+                    && Integer.valueOf(AppOpsManagerHidden.MODE_ERRORED).equals(a)
+                    && installRequestUsesPackageMode(expected, op)
+                    && intMember(actual, effectiveField, -1) == intMember(expected, effectiveField, -2)) {
+                uidOk = true;
+                addEffectiveConstraint(notes, path + ".uidMode", e, a, "package_install_target_uid_default");
             }
             if (!uidOk) {
                 addMismatch(mismatches, path + ".uidMode", e, a, "uid mode mismatch");
@@ -4174,7 +4324,7 @@ public final class AppStateEngine {
             item.addProperty("source", "appop");
             if (supported) {
                 int uid = packageInfo.applicationInfo.uid;
-                Integer packageMode = AppOpsCompat.tryGetPackageModeRaw(appOps, op, uid, packageInfo.packageName);
+                Integer packageMode = AppOpsCompat.tryGetAppStatePackageMode(appOps, op, uid, packageInfo.packageName);
                 Integer uidMode = AppOpsCompat.tryGetUidModeRaw(appOps, op, uid, AppStateEngine::publicOpName);
                 int mode = getEffectiveOpMode(appOps, op, uid, packageInfo.packageName);
                 if (packageMode == null) addJsonNull(item, "packageMode");
@@ -4335,7 +4485,7 @@ public final class AppStateEngine {
 
     private static void addScopedOpState(JsonObject item, AppOpsManagerHidden appOps, int op,
                                          int uid, String packageName, String modeField) {
-        Integer packageMode = AppOpsCompat.tryGetPackageModeRaw(appOps, op, uid, packageName);
+        Integer packageMode = AppOpsCompat.tryGetAppStatePackageMode(appOps, op, uid, packageName);
         Integer uidMode = AppOpsCompat.tryGetUidModeRaw(appOps, op, uid, AppStateEngine::publicOpName);
         int mode = getEffectiveOpMode(appOps, op, uid, packageName);
         if (packageMode == null) addJsonNull(item, "packageMode");
@@ -4472,23 +4622,26 @@ public final class AppStateEngine {
         return out;
     }
 
-    private static int getOpMode(AppOpsManagerHidden appOps, int op, int uid, String packageName) {
-        if (op == AppOpsManagerHidden.OP_NONE) return AppOpsManagerHidden.MODE_DEFAULT;
-        try {
-            return appOps.unsafeCheckOpRawNoThrow(op, uid, packageName);
-        } catch (Throwable ignored) {
+    private static Integer tryGetOpMode(AppOpsManagerHidden appOps, int op, int uid, String packageName) {
+        if (op == AppOpsManagerHidden.OP_NONE) return null;
+        if (AppOpsCompat.hasUnsafeRawCheck()) {
+            try {
+                return appOps.unsafeCheckOpRawNoThrow(op, uid, packageName);
+            } catch (Throwable ignored) {
+            }
         }
         try {
             return appOps.checkOpNoThrow(op, uid, packageName);
         } catch (Throwable ignored) {
         }
-        return AppOpsManagerHidden.MODE_DEFAULT;
+        return null;
     }
 
     private static int getEffectiveOpMode(AppOpsManagerHidden appOps, int op, int uid, String packageName) {
         // unsafeCheckOpRawNoThrow/checkOpNoThrow are suitable for the effective result only.
         // Stored package and uid scopes are captured separately by AppOpsCompat.
-        return getOpMode(appOps, op, uid, packageName);
+        Integer mode = tryGetOpMode(appOps, op, uid, packageName);
+        return mode == null ? AppOpsManagerHidden.MODE_DEFAULT : mode;
     }
 
     private static boolean isCanonicalMiuiOp(JsonObject state, String name) {

@@ -9,6 +9,7 @@ import org.json.JSONObject;
 
 /** Native renderer and authenticated Rust API client. Root owns all work. */
 public final class MainActivity extends androidx.activity.ComponentActivity {
+    private static final String PREF_FOREGROUND_KEEP_SCREEN_ON="foregroundKeepScreenOn";
     private static final String PROTOCOL="speedbackup.webview.v1";
     private final Handler main=new Handler(Looper.getMainLooper());
     private volatile IBinder session;
@@ -16,6 +17,7 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
     private IBinder.DeathRecipient death;
     private volatile boolean closing;
     private boolean linked,sessionReady,modelReady,activityResumed,presentationFailed;
+    private boolean foregroundBackupRestore;
     private String navigationId;
     private android.widget.FrameLayout frame;
     private android.widget.TextView transition;
@@ -92,9 +94,10 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
         documentAddress=address;
         if(controller!=null)controller.close();
         pendingModel.set(null);lastModel=null;
+        setForegroundBackupRestore(false);
         if(!nativeChrome.hasContent()){transition.setText(NativeLanguage.openingText());transition.setVisibility(View.VISIBLE);}
         final NativeSession next=new NativeSession(this,address,new NativeSession.Listener(){
-            public void model(JSONObject value){main.post(()->{if(!closing&&generation==documentGeneration){lastModel=value;prepareModel(value,generation);}});}
+            public void model(JSONObject value){main.post(()->{if(!closing&&generation==documentGeneration){lastModel=value;setForegroundBackupRestore(value.optBoolean("foregroundBackupRestore"));prepareModel(value,generation);}});}
             public void link(String url){main.post(()->{if(!closing&&generation==documentGeneration)try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(url)));}catch(RuntimeException e){showError("無法開啟連結");}});}
             public void terminal(String message){main.post(()->{if(!closing&&generation==documentGeneration){showError(message);if(navigationId!=null){notifyNavigation(navigationId,3);navigationId=null;}}});}
             public void diagnostic(String event){main.post(()->{if(!closing&&generation==documentGeneration)notifyDiagnostic(event);});}
@@ -110,7 +113,7 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
         });
         controller=next;next.start();next.lifecycle(activityResumed);
     }
-    private void showError(String message){presentationFailed=true;notifySession(8);transition.setText(NativeLanguage.text(this,message+"\n請保留日誌供檢查；返回可關閉畫面。"));transition.setVisibility(View.VISIBLE);android.util.Log.w("SpeedBackupNative","native presentation failed");}
+    private void showError(String message){presentationFailed=true;setForegroundBackupRestore(false);notifySession(8);transition.setText(NativeLanguage.text(this,message+"\n請保留日誌供檢查；返回可關閉畫面。"));transition.setVisibility(View.VISIBLE);android.util.Log.w("SpeedBackupNative","native presentation failed");}
     private void prepareModel(JSONObject source,long generation){
         updateLanguage(source.optString("uiLanguage",NativeLanguage.get()));
         final android.util.DisplayMetrics metrics=new android.util.DisplayMetrics();metrics.setTo(getResources().getDisplayMetrics());
@@ -344,8 +347,27 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
     }
     @Override public void onConfigurationChanged(android.content.res.Configuration configuration){super.onConfigurationChanged(configuration);frame.requestApplyInsets();if(controller!=null)controller.refresh();}
     private void back(){if(closing)return;if(controller==null||presentationFailed){close("back-unavailable");return;}controller.dispatch("back",controller.getEpoch());}
-    @Override protected void onResume(){super.onResume();LauncherActivity.backendVisible();activityResumed=true;if(hasWindowFocus())LauncherActivity.desktopFocused(this);AppRootAuthorization.resume(this);main.post(this::finishPermissionSetup);if(controller!=null)controller.lifecycle(true);}
-    @Override protected void onPause(){activityResumed=false;if(controller!=null)controller.lifecycle(false);super.onPause();}
+    boolean foregroundKeepScreenOnEnabled() {
+        return getPreferences(MODE_PRIVATE).getBoolean(PREF_FOREGROUND_KEEP_SCREEN_ON, false);
+    }
+    void setForegroundKeepScreenOn(boolean enabled) {
+        getPreferences(MODE_PRIVATE).edit().putBoolean(PREF_FOREGROUND_KEEP_SCREEN_ON, enabled).apply();
+        runOnUiThread(this::updateForegroundScreen);
+    }
+    private void setForegroundBackupRestore(boolean active) {
+        if (foregroundBackupRestore == active) return;
+        foregroundBackupRestore = active;
+        updateForegroundScreen();
+    }
+    private void updateForegroundScreen() {
+        final int flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
+        final boolean enabled = activityResumed && foregroundBackupRestore && !closing && foregroundKeepScreenOnEnabled();
+        final boolean current = (getWindow().getAttributes().flags & flag) != 0;
+        if (enabled && !current) getWindow().addFlags(flag);
+        if (!enabled && current) getWindow().clearFlags(flag);
+    }
+    @Override protected void onResume(){super.onResume();LauncherActivity.backendVisible();activityResumed=true;updateForegroundScreen();if(hasWindowFocus())LauncherActivity.desktopFocused(this);AppRootAuthorization.resume(this);main.post(this::finishPermissionSetup);if(controller!=null)controller.lifecycle(true);}
+    @Override protected void onPause(){activityResumed=false;updateForegroundScreen();if(controller!=null)controller.lifecycle(false);super.onPause();}
     private void close(){close("client-close");}
     private void close(String reason){if(closing)return;android.util.Log.w("SpeedBackupNative","Process: io.github.yawasau.speedbackup.webview close="+reason+" navigation="+(navigationId!=null)+" resumed="+activityResumed);closing=true;finishAndRemoveTask();}
     @Override protected void onDestroy(){InstalledIcons.detach(session);closing=true;++documentGeneration;if(controller!=null)controller.close();pendingModel.set(null);modelWorker.shutdownNow();main.removeCallbacksAndMessages(null);notifySession(2);if(session!=null&&linked)try{session.unlinkToDeath(death,0);}catch(Exception ignored){}super.onDestroy();}

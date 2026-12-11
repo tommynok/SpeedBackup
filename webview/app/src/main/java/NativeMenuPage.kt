@@ -872,6 +872,9 @@ internal class NativeMenuPage(private val session:NativeSession):NativePage {
         }
         setting("scale","顯示大小",listOf(80,90,100,110,120,130).map{it.toString() to "$it%"})
         setting("font-adaptive","字體自適應",listOf("on" to "開啟","off" to "關閉"))
+        nodes+=controls.select("foreground-keep-screen-on","前景不息屏",if(session.foregroundKeepScreenOnEnabled())"on" else "off",listOf("on" to "開啟","off" to "關閉")){
+            session.setForegroundKeepScreenOn(it=="on")
+        }.put("iconKey","setDisplayPowerMode").put("description","備份或恢復執行時，若 SpeedBackup 在前景，防止螢幕自動關閉。可與亮屏偽裝同時開啟。")
         nodes+=controls.select("process-monitor","懸浮監控",if(session.processMonitorEnabled())"on" else "off",listOf("on" to "開啟","off" to "關閉")){
             session.setProcessMonitor(it=="on")
         }.put("iconKey","processor")
@@ -942,6 +945,7 @@ internal class NativeMenuPage(private val session:NativeSession):NativePage {
             return when {
                 key=="style"->"style"
                 key=="language"->"language"
+                node.optString("id")==controls.id("foreground-keep-screen-on")->"screen"
                 key=="processor" || node.optString("id")==controls.id("task-overlay") || node.optString("id")==controls.id("live-updates") -> "monitor"
                 key in setOf("about","logs")->"about"
                 key=="log-export"->"backup"

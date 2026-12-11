@@ -105,6 +105,13 @@ internal class NativeConsolePage(private val session:NativeSession):NativePage{
             workerSignature=signature
         }
         if(!t.optBoolean("active",false)){
+            if(structuredOverlay){
+                overlayKind="app"
+                overlayPkg=""
+                overlayAppName=""
+                overlayIconB64=""
+                overall=null
+            }
             overlayCount="";overlaySpeed="";overlaySize="";backendPct=null;backendEtaSec=null;backendEtaAnchor=null;lastEmittedEtaSec=null
             return
         }
@@ -164,7 +171,6 @@ internal class NativeConsolePage(private val session:NativeSession):NativePage{
             OverlayJobState.FAILED,OverlayJobState.PARTIAL->if(!ended && pending.isEmpty())"正在收尾，點擊查看日誌" else "點擊查看原因與執行日誌"
             else->"點擊查看執行日誌"
         }
-        val glyph=when {error->"!";success->"✓";else->app.firstOrNull()?.uppercaseChar()?.toString()?:"S"}
         val speed=if(running)overlaySpeed.ifEmpty{"—"} else state.label
         TaskOverlayState.update(session.appContext,TaskOverlaySnapshot(
             active=true,
@@ -173,7 +179,6 @@ internal class NativeConsolePage(private val session:NativeSession):NativePage{
             iconBase64=overlayIconB64,iconUser=iconUser,
             modeLabel=mode,
             appName=app,
-            appGlyph=glyph,
             countText=overlayCount,
             stepText=if(overlayCount.isNotEmpty()&&!step.contains(overlayCount))"$step · $overlayCount" else step,
             percent=pct,
@@ -193,6 +198,7 @@ internal class NativeConsolePage(private val session:NativeSession):NativePage{
     private var stop=""
     private var rebootReceipt=""
     private var ended=false
+    private var backupRestoreActive=false
     private var operationOutcome=""
     private var resultNotes=""
     private var failureDetail=""
@@ -213,11 +219,14 @@ internal class NativeConsolePage(private val session:NativeSession):NativePage{
     private val anomalyMap=java.util.TreeMap<Long,JSONObject>()
     @Volatile private var anomalyScanStarted=false
     @Volatile private var anomalyScanning=false
+    private var anomalyIncomplete=false
     private val anomalyScanner=java.util.concurrent.Executors.newSingleThreadExecutor{r->Thread(r,"console-anomaly-scan").apply{isDaemon=true}}
-    private fun recordAnomaly(from:Long,text:String){
-        val level=classifyLogAnomaly(text)
+    private fun recordAnomaly(from:Long,text:String,level:Int){
         if(level<=0)return
-        if(anomalyMap.size>=500 && !anomalyMap.containsKey(from))return
+        if(anomalyMap.size>=500 && !anomalyMap.containsKey(from)){
+            anomalyIncomplete=true
+            return
+        }
         anomalyMap[from]=obj("from" to from,"text" to text.trim(),"level" to level)
     }
     private fun startOlderAnomalyScan(initialFrom:Long){
@@ -234,21 +243,26 @@ internal class NativeConsolePage(private val session:NativeSession):NativePage{
                     if(closed.get())return@execute
                     var changed=false
                     for((off,txt,lvl) in snapshot){
-                        if(anomalyMap.size<500 && !anomalyMap.containsKey(off)){
+                        if(anomalyMap.containsKey(off))continue
+                        if(anomalyMap.size<500){
                             anomalyMap[off]=obj("from" to off,"text" to txt,"level" to lvl)
+                            changed=true
+                        }else if(!anomalyIncomplete){
+                            anomalyIncomplete=true
                             changed=true
                         }
                     }
                     if(changed)session.emit()
                 }
             }
+            var incompleteHistory=false
             try{
                 var pos=initialFrom
                 var pages=0
                 while(pos>0L && pages<256 && !closed.get()){
                     val page=JSONObject(session.api.post("history","before\t$pos"))
                     val pageFrom=page.getLong("from")
-                    if(pageFrom>=pos)break
+                    if(pageFrom>=pos){incompleteHistory=true;break}
                     var lineFrom=pageFrom
                     lateinit var scanDec:NativeLogDecoder
                     scanDec=NativeLogDecoder({text,_->
@@ -263,12 +277,18 @@ internal class NativeConsolePage(private val session:NativeSession):NativePage{
                     pages++
                     if(pages%16==0)flush()
                 }
+                if(pos>0L && pages>=256)incompleteHistory=true
                 flush()
             }catch(_:Exception){
+                incompleteHistory=true
                 flush()
             }finally{
                 if(!closed.get())session.execute{
-                    if(!closed.get()){anomalyScanning=false;session.emit()}
+                    if(!closed.get()){
+                        anomalyIncomplete=anomalyIncomplete || incompleteHistory
+                        anomalyScanning=false
+                        session.emit()
+                    }
                 }
             }
         }
@@ -293,7 +313,13 @@ internal class NativeConsolePage(private val session:NativeSession):NativePage{
             if(updateProgress && !structuredOverlay && text.startsWith("WEBUI_EVENT OVERLAY_ITEM\t")){
                 val cols=text.trimEnd('\r','\n').split('\t')
                 if(cols.size>=5){
-                    overlayKind=cols[1].ifEmpty{"app"}
+                    val kind=cols[1].ifEmpty{"app"}
+                    val pkg=cols[3].takeUnless{it=="-"}.orEmpty()
+                    val targetUser=if(cols.size>=6) cols[5].toIntOrNull()?.takeIf{it in 0..99999} ?: -1 else iconUser
+                    if(kind!=overlayKind || pkg!=overlayPkg || targetUser!=iconUser) overlayIconB64=""
+                    overlayKind=kind
+                    overlayPkg=pkg
+                    iconUser=targetUser
                     val cnt=cols[2]
                     if(cnt!="-" && cnt.isNotEmpty()){
                         overlayCount=cnt
@@ -306,11 +332,8 @@ internal class NativeConsolePage(private val session:NativeSession):NativePage{
                     } else if(overlayKind in setOf("wifi","comms")) {
                         overlayCount=""
                     }
-                    val pkg=cols[3]
-                    overlayPkg=if(pkg=="-")"" else pkg
                     val lbl=cols[4].trim()
                     if(lbl.isNotEmpty()) overlayAppName=lbl
-                    overlayIconB64=""
                     if(!hasBackendTelemetry){overlaySpeed="";overlaySize=""}
                 }
             }
@@ -356,8 +379,11 @@ internal class NativeConsolePage(private val session:NativeSession):NativePage{
                         it.isNotEmpty() && !it.startsWith("第") && !it.startsWith("剩下") && !it.contains("完成")
                     }?.let{overlayAppName=it}
                 }
-                target.add(c.ephemeral("log",text).put("from",from).put("next",result.position).put("spans",arr(runs.map{obj("text" to it.text,"color" to it.color,"weight" to it.weight)})))
-                recordAnomaly(from,text)
+                val level=classifyLogAnomaly(text)
+                val row=c.ephemeral("log",text).put("from",from).put("next",result.position).put("spans",arr(runs.map{obj("text" to it.text,"color" to it.color,"weight" to it.weight)}))
+                if(level>=2)row.put("error",true)
+                target.add(row)
+                recordAnomaly(from,text,level)
                 if(target===live){liveCharacters+=text.length;while(live.size>800||liveCharacters>160000)liveCharacters-=live.removeFirst().getString("label").length}
             }
             from=result.position
@@ -412,13 +438,14 @@ internal class NativeConsolePage(private val session:NativeSession):NativePage{
                       var retryDelay:Long?=null
                       try{
                         val priorWorkers=workerSignature
-                        val before=listOf(cursor,pending,stop,ended,operationOutcome,resultNotes,failureDetail,failureCode,title,progress,session.status,powerUrl,rebootReceipt,backendPct,backendEtaSec,overlayKind,overlayPkg,overlayAppName,overlayCount,overlaySpeed,overlaySize,overlayIconB64)
+                        val before=listOf(cursor,pending,stop,ended,backupRestoreActive,operationOutcome,resultNotes,failureDetail,failureCode,title,progress,session.status,powerUrl,rebootReceipt,backendPct,backendEtaSec,overlayKind,overlayPkg,overlayAppName,overlayCount,overlaySpeed,overlaySize,overlayIconB64)
                         syncPower(result.optString("modal"))
                         val bytes=android.util.Base64.decode(result.getString("data"),android.util.Base64.DEFAULT)
                         if(result.getLong("from")!=cursor){live.clear();liveCharacters=0;resetOverlayTelemetry();decoder=logDecoder(live,result.getLong("from"),true,result.optBoolean("iconTail"))}
                         structuredOverlay=result.optJSONObject("telemetry")?.has("iconRevision")==true
                         decoder.bytes(bytes);cursor=result.getLong("next");stateRevision=if(result.has("revision")&&!result.isNull("revision"))result.getLong("revision") else null
                         if(session.status.startsWith("日誌連線失敗：")||session.status.startsWith("日誌資料處理失敗："))session.status=""
+                        backupRestoreActive=result.optBoolean("backupRestoreActive")
                         operationOutcome=result.optString("operationOutcome")
                         resultNotes=result.optString("resultNotes")
                         failureDetail=result.optString("failureDetail")
@@ -443,7 +470,7 @@ internal class NativeConsolePage(private val session:NativeSession):NativePage{
                             title=when(stop){"graceful"->"工作已停止";"forced"->"工作已強制終止";else->if(rc==0)"工作已結束" else "工作未完成（返回碼 $rc）"}
                             progress=if(rc==0)"工作已結束，詳細結果請查看下方日誌。" else "請查看下方日誌中的錯誤與處理結果。"
                         }else title=if(pending.isNotEmpty())"等待操作" else if(stop=="stopping")"正在停止工作" else "工作執行中"
-                        if(bytes.isNotEmpty()||before!=listOf(cursor,pending,stop,ended,operationOutcome,resultNotes,failureDetail,failureCode,title,progress,session.status,powerUrl,rebootReceipt,backendPct,backendEtaSec,overlayKind,overlayPkg,overlayAppName,overlayCount,overlaySpeed,overlaySize,overlayIconB64)){
+                        if(bytes.isNotEmpty()||before!=listOf(cursor,pending,stop,ended,backupRestoreActive,operationOutcome,resultNotes,failureDetail,failureCode,title,progress,session.status,powerUrl,rebootReceipt,backendPct,backendEtaSec,overlayKind,overlayPkg,overlayAppName,overlayCount,overlaySpeed,overlaySize,overlayIconB64)){
                             pushOverlaySnapshot()
                             session.emit()
                         }else if(visible && priorWorkers!=workerSignature){
@@ -616,10 +643,12 @@ internal class NativeConsolePage(private val session:NativeSession):NativePage{
         screen.put("history",obj("active" to (history!=null),"loading" to false,"revision" to historyRevision,"direction" to direction,"canLoadOlder" to canOlder,"olderId" to older,"canLoadNewer" to canNewer,"newerId" to newer,"followLiveId" to followLiveId,"latestId" to (if((history?.optLong("next")?:0)<=cursor)latestId else ""),"readId" to readId))
         screen.put("anomalies",arr(anomalyMap.values.toList()))
         screen.put("anomalyScanning",anomalyScanning)
+        screen.put("anomalyIncomplete",anomalyIncomplete)
         screen.put("jumpAnomalyId",jumpAnomalyId)
         // Reading older log rows is an in-place scroll mode, not a navigation entry.
         // Keep the same route and LazyListState through live/history handoff.
         model.put("screen",screen).put("sectionRoute","console")
+            .put("foregroundBackupRestore",backupRestoreActive&&!ended&&pending.isEmpty())
             .put("backRoute","")
     }
     override fun action(value:String){when(value){"back","close"->back()}}

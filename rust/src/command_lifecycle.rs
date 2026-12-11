@@ -40,9 +40,14 @@ fn reaper()->io::Result<std::sync::Arc<Reaper>> {
     read.set_nonblocking(true)?;write.set_nonblocking(true)?;
     let value=Arc::new(Reaper{pending:Mutex::new(Vec::new()),wake:write});
     let worker=value.clone();
+    let (started,ready)=if translated_arm(){
+        let (tx,rx)=std::sync::mpsc::sync_channel(0);
+        (Some(tx),Some(rx))
+    }else{(None,None)};
     // Create the supervisor before any child: resource exhaustion cannot lose ownership.
     std::thread::Builder::new().name("child-reaper".into()).spawn(move||{
         use std::os::fd::{AsRawFd,FromRawFd,OwnedFd};
+        if let Some(tx)=started {let _=tx.send(());}
         let mut children:Vec<(std::process::Child,Option<OwnedFd>)>=Vec::new();
         loop {
             let pending=std::mem::take(&mut *worker.pending.lock().unwrap());
@@ -61,9 +66,22 @@ fn reaper()->io::Result<std::sync::Arc<Reaper>> {
             let mut bytes=[0u8;256];while (&read).read(&mut bytes).is_ok_and(|n|n>0){}
         }
     })?;
+    if let Some(rx)=ready {rx.recv_timeout(Duration::from_secs(2)).map_err(io::Error::other)?;}
     *slot=Some(value.clone());Ok(value)
 }
 pub struct OwnedChild {child:Option<std::process::Child>,reaper:std::sync::Arc<Reaper>}
+// Under ARM translation a fork concurrent with worker start/teardown can
+// inherit a locked translator futex before exec. Native devices keep fan-out.
+pub fn translated_arm()->bool {
+    #[cfg(all(target_os="android",target_arch="aarch64"))]
+    {
+        static TRANSLATED:std::sync::OnceLock<bool>=std::sync::OnceLock::new();
+        *TRANSLATED.get_or_init(||fs::read_to_string("/proc/cpuinfo")
+            .is_ok_and(|s|s.lines().any(|l|l.starts_with("vendor_id"))))
+    }
+    #[cfg(not(all(target_os="android",target_arch="aarch64")))]
+    {false}
+}
 impl OwnedChild {pub fn spawn(command:&mut Command)->io::Result<Self>{let reaper=reaper()?;Ok(Self{child:Some(command.spawn()?),reaper})}}
 impl std::ops::Deref for OwnedChild {type Target=std::process::Child;fn deref(&self)->&Self::Target{self.child.as_ref().unwrap()}}
 impl std::ops::DerefMut for OwnedChild {fn deref_mut(&mut self)->&mut Self::Target{self.child.as_mut().unwrap()}}
@@ -215,7 +233,7 @@ pub fn prune_legacy(args:&[String])->i32 {
     if args.len()!=1 || args[0]!=speedbackup_native_rs::host_path!("/.r/t") {return 2;}
     let base=Path::new(&args[0]);
     if !base.exists(){return 0;}
-    if fs::canonicalize(base).ok().as_deref()!=Some(base){return 1;}
+    if !speedbackup_native_rs::host_identity(&base).unwrap_or(false){return 1;}
     let entries=match fs::read_dir(base){Ok(e)=>e,Err(_)=>return 1};
     let mut removed=0;let mut retained=0;
     for e in entries.flatten(){

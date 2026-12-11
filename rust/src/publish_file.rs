@@ -92,7 +92,7 @@ const _: () = assert!(std::mem::size_of::<FsStat>() == 120);
 extern "C" {
     fn statfs(path: *const i8, result: *mut FsStat) -> i32;
 }
-pub(super) fn auto_preserve(destination: &Path) -> io::Result<bool> {
+fn storage_magic(destination: &Path) -> io::Result<u64> {
     let parent = destination
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -102,11 +102,16 @@ pub(super) fn auto_preserve(destination: &Path) -> io::Result<bool> {
     if unsafe { statfs(name.as_ptr().cast(), info.as_mut_ptr()) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    let kind = unsafe { info.assume_init() }.kind as u64;
-    match kind {
+    Ok(unsafe { info.assume_init() }.kind as u64)
+}
+pub(super) fn is_emulated_storage(destination: &Path) -> io::Result<bool> {
+    Ok(matches!(storage_magic(destination)?, 0x65735546 | 0x5dca2df5))
+}
+pub(super) fn auto_preserve(destination: &Path) -> io::Result<bool> {
+    match storage_magic(destination)? {
         0x65735546 | 0x5dca2df5 => Ok(false), // FUSE, sdcardfs; esdfs remains unverified
         0xef53 | 0xf2f52010 | 0x01021994 | 0x794c7630 => Ok(true), // ext4, f2fs, tmpfs, overlayfs
-        _ => {
+        kind => {
             eprintln!("PUBLISH_FS_NATURAL magic={kind:x}");
             Ok(false)
         }

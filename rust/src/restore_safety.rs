@@ -461,6 +461,24 @@ fn lock_stop_impl(args: &[String], pinned_owner:Option<&StopProcess>) -> i32 {
             0
         }
         Err(e) if e.raw_os_error() == Some(38) => {
+            if stage=="freeze_owner" && pinned_owner.is_none() && args.len()==2
+                && args[0]==speedbackup_native_rs::host_path!("/.backup_lock") {
+                let path=Path::new(&args[0]);
+                let expected=&args[1];
+                let stopped=super::applist_web::stop_supervised(|parent|{
+                    let _lease=guard(path)?;
+                    let pid:u32=expected.split(':').next().unwrap_or("").parse().map_err(|_|io::ErrorKind::InvalidInput)?;
+                    if !fs::symlink_metadata(path)?.is_dir() || fs::read_to_string(path.join("owner"))?.trim()!=expected
+                        || identity(pid)?!=*expected || process_parent_state(pid)?.0!=parent {
+                        return Err(io::ErrorKind::PermissionDenied.into());
+                    }
+                    Ok(())
+                });
+                if stopped.is_ok() && fs::symlink_metadata(path).is_err_and(|e|e.kind()==io::ErrorKind::NotFound) {
+                    println!("LOCK_STOP_OK mode=owned-session");
+                    return 0;
+                }
+            }
             eprintln!("LOCK_STOP_UNSUPPORTED reason=pidfd_unavailable owner_preserved=true");
             3
         }
@@ -474,7 +492,11 @@ fn lock_stop_impl(args: &[String], pinned_owner:Option<&StopProcess>) -> i32 {
 /// Graceful Ctrl+C-style cancellation for the supervisor's isolated worker
 /// process group. No kill(-pgid): every recipient is pinned by pidfd.
 /// Return 0 for graceful exit, 10 for forced exit, 1 for refusal/incomplete.
+#[cfg(test)]
 pub fn lock_cancel(args:&[String],grace:std::time::Duration)->i32 {
+    cancel_owned(args,grace,|_|Err(io::ErrorKind::Unsupported.into()))
+}
+pub fn cancel_owned(args:&[String],grace:std::time::Duration,interrupt:impl FnOnce(u32)->io::Result<()>)->i32 {
     let result=(||->io::Result<i32>{
         if args.len()!=2{return Err(io::ErrorKind::InvalidInput.into());}
         let path=Path::new(&args[0]);let expected=&args[1];
@@ -490,7 +512,24 @@ pub fn lock_cancel(args:&[String],grace:std::time::Duration)->i32 {
         if group(pid)?!=pid||group(std::process::id())?==pid{return Err(io::ErrorKind::PermissionDenied.into());}
         let mut ancestor=std::process::id();
         for _ in 0..256{if ancestor==pid{return Err(io::ErrorKind::PermissionDenied.into());}if ancestor<=1{break;}ancestor=process_parent_state(ancestor)?.0;}
-        let mut processes=vec![stop_process(pid,expected)?];let started=Instant::now();
+        let mut processes=match stop_process(pid,expected) {
+            Ok(p)=>vec![p],
+            Err(e) if e.raw_os_error()==Some(38) /* ENOSYS */=>{
+                if process_parent_state(pid)?.0!=std::process::id(){return Err(io::ErrorKind::PermissionDenied.into());}
+                // setsid makes the direct child the unique session and group leader.
+                // Refuse if the ROM could not isolate any cleanup service.
+                for entry in fs::read_dir("/proc")? {
+                    let Ok(member)=entry?.file_name().to_string_lossy().parse::<u32>() else{continue};
+                    if group(member).ok()==Some(pid) && is_cleanup_helper(member){
+                        return Err(io::ErrorKind::PermissionDenied.into());
+                    }
+                }
+                interrupt(pid)?;
+                return Ok(11);
+            }
+            Err(e)=>return Err(e),
+        };
+        let started=Instant::now();
         // Freeze briefly while snapshotting so foreground commands cannot fork
         // past the interrupt. This is done only on explicit cancellation.
         loop{

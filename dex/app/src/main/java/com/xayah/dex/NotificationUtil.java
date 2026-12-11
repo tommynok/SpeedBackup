@@ -24,6 +24,7 @@ import android.os.UserHandleHidden;
 import android.net.LocalSocket;
 import android.net.Credentials;
 
+import com.xayah.dex.compat.HiddenApiReflection;
 import com.xayah.dex.compat.HiddenApiServices;
 
 import java.io.BufferedReader;
@@ -537,7 +538,7 @@ public class NotificationUtil extends BaseUtil {
     private static Context hostResolverContext;
 
     private static void sendNotifyEvent(Context ctx, int callingUid, NotifyEvent ev) throws Exception {
-        if (callingUid == 0 && Build.VERSION.SDK_INT >= 35) {
+        if (callingUid == 0 && (Build.VERSION.SDK_INT == 28 || Build.VERSION.SDK_INT >= 35)) {
             try {
                 sendHostNotification(ctx, ev);
                 return;
@@ -592,12 +593,7 @@ public class NotificationUtil extends BaseUtil {
         } else {
             final NotificationManager notificationManager = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
             if (Build.VERSION.SDK_INT >= 26 && notificationManager != null) {
-                // Root's Binder UID is 0, but notifications from this context belong
-                // to android/1000. Ordinary creation silently registers android/0.
-                ArrayList<NotificationChannel> channels = new ArrayList<>();
-                channels.add(makeChannel(channelId, ev.importance()));
-                getService().createNotificationChannelsForPackage(ctx.getPackageName(),
-                        ctx.getPackageManager().getPackageUid(ctx.getPackageName(), 0), new ParceledListSlice<>(channels));
+                ensureRootNotificationChannel(ctx, makeChannel(channelId, ev.importance()));
             }
             builder = new Notification.Builder(ctx, channelId);
         }
@@ -650,6 +646,10 @@ public class NotificationUtil extends BaseUtil {
     }
 
     private static Context notificationUser(Context ctx,int user) throws Exception {
+        if (Build.VERSION.SDK_INT < 29) {
+            return (Context) HiddenApiReflection.invokeFlexible(ctx, "createPackageContextAsUser",
+                    ctx.getPackageName(), 0, UserHandleHidden.of(user));
+        }
         android.os.UserHandle handle = (android.os.UserHandle) android.os.UserHandle.class
                 .getMethod("of", int.class).invoke(null, user);
         return (Context) Context.class.getMethod("createContextAsUser",
@@ -665,23 +665,46 @@ public class NotificationUtil extends BaseUtil {
                 "io.github.yawasau.speedbackup.webview", "io.github.yawasau.speedbackup.webview.MainActivity"))
                 .setAction("io.github.yawasau.speedbackup.RESUME").addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK
                         | android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP | android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        if (Build.VERSION.SDK_INT <= 28) {
+            // Pie MIUI drops activity taps created by UID 0. Reuse the immutable
+            // token owned by WorkGuardService, scoped to this Android user.
+            try {
+                String pkg = intent.getComponent().getPackageName();
+                Context host = userContext.createPackageContext(pkg, 0);
+                android.app.PendingIntent tap = android.app.PendingIntent.getActivity(host, 1048, intent,
+                        android.app.PendingIntent.FLAG_IMMUTABLE | android.app.PendingIntent.FLAG_NO_CREATE);
+                if (tap != null && tap.getCreatorUid() == host.getApplicationInfo().uid
+                        && pkg.equals(tap.getCreatorPackage())) return tap;
+                System.err.println("HOST_RESUME_TAP missing host token");
+            } catch (Exception e) {
+                System.err.println("HOST_RESUME_TAP " + e.getClass().getSimpleName());
+            }
+        }
         return android.app.PendingIntent.getActivity(userContext, 2024, intent,
                 android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    private static void ensureRootNotificationChannel(Context context, NotificationChannel channel) throws Exception {
+        String pkg = context.getPackageName();
+        // Android 9 and earlier use the Binder caller's UID for posts as "android".
+        // Newer releases resolve the notification to the android package's UID.
+        int uid = Build.VERSION.SDK_INT < 29 && "android".equals(pkg)
+                ? android.os.Process.myUid() : context.getPackageManager().getPackageUid(pkg, 0);
+        ArrayList<NotificationChannel> channels = new ArrayList<>(1);
+        channels.add(channel);
+        getService().createNotificationChannelsForPackage(pkg, uid, new ParceledListSlice<>(channels));
     }
 
     // Root-owned silent notification for scheduled backup when host app is stopped/restricted.
     static void scheduleFallback(Context ctx, int user, String message) throws Exception {
         String pkg = ctx.getPackageName();
-        int uid = ctx.getPackageManager().getPackageUid(pkg, 0);
         String channel = "speedbackup_schedule_silent";
         String liveLanguage = hostNotificationLanguage();
-        ArrayList<NotificationChannel> channels = new ArrayList<>();
         NotificationChannel ch = new NotificationChannel(channel,
                 notificationText("排程備份", liveLanguage), NotificationManager.IMPORTANCE_LOW);
         ch.setSound(null, null);
         ch.enableVibration(false);
-        channels.add(ch);
-        getService().createNotificationChannelsForPackage(pkg, uid, new ParceledListSlice<>(channels));
+        ensureRootNotificationChannel(ctx, ch);
         Context notifyCtx = new FakeContext(ctx, true, user, false);
         Notification.Builder builder = new Notification.Builder(notifyCtx, channel)
                 .setContentTitle(notificationText("排程備份", liveLanguage))
@@ -703,14 +726,11 @@ public class NotificationUtil extends BaseUtil {
         // Refreshes and reposts after timeout must remain silent, not merely
         // rely on onlyAlertOnce while a previous notification still exists.
         String channel = "speedbackup_host_fallback_silent";
-        ArrayList<NotificationChannel> channels = new ArrayList<>();
         NotificationChannel fallbackChannel = new NotificationChannel(channel,
                 notificationText("SpeedBackup 工作接回"), NotificationManager.IMPORTANCE_LOW);
         fallbackChannel.setSound(null, null);
         fallbackChannel.enableVibration(false);
-        channels.add(fallbackChannel);
-        getService().createNotificationChannelsForPackage(userContext.getPackageName(),
-                userContext.getPackageManager().getPackageUid(userContext.getPackageName(), 0), new ParceledListSlice<>(channels));
+        ensureRootNotificationChannel(userContext, fallbackChannel);
         android.app.PendingIntent click = workResumeTap(userContext);
         String liveLanguage=hostNotificationLanguage();
         Notification.Builder builder = new Notification.Builder(userContext, channel)
@@ -1039,7 +1059,7 @@ public class NotificationUtil extends BaseUtil {
 
     private static File checkedStateDir(File dir) throws Exception {
         android.system.StructStat st = android.system.Os.lstat(dir.getPath());
-        if (!dir.getCanonicalFile().equals(dir.getAbsoluteFile())
+        if (!GuardLifecycle.hostIdentity(dir)
                 || !android.system.OsConstants.S_ISDIR(st.st_mode)
                 || st.st_uid != android.os.Process.myUid() || (st.st_mode & 0077) != 0)
             throw new IOException("notification state directory");

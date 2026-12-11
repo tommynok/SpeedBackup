@@ -410,9 +410,15 @@ fn open(p: &Path) -> io::Result<File> {
     Ok(f)
 }
 pub(super) fn open_icon_file(p:&Path)->io::Result<File>{open(p)}
+fn same_list_state(a: &Metadata, b: &Metadata) -> bool {
+    (a.dev(), a.ino(), a.len(), a.mtime(), a.mtime_nsec(), a.mode(), a.uid(), a.gid(), a.nlink())
+        == (b.dev(), b.ino(), b.len(), b.mtime(), b.mtime_nsec(), b.mode(), b.uid(), b.gid(), b.nlink())
+}
+
 fn read(p: &Path) -> io::Result<(String, Metadata)> {
     // Shared-storage metadata can settle just after creation. Retry bounded
     // read-only snapshots; never relax the final saved snapshot comparison.
+    let mut detail = String::new();
     for _ in 0..5 {
         let mut f = open(p)?;
         let before = f.metadata()?;
@@ -438,8 +444,65 @@ fn read(p: &Path) -> io::Result<(String, Metadata)> {
                 after,
             ));
         }
+        let stable_state = visible.is_file()
+            && same_list_state(&before, &after)
+            && same_list_state(&after, &visible)
+            && bytes.len() as u64 == after.len();
+        // Some emulated-storage implementations refresh ctime on reads.
+        // Reopen without following links and verify bytes and identity before accepting.
+        if stable_state && super::publish_file::is_emulated_storage(p).unwrap_or(false) {
+            let mut confirmation = open(p)?;
+            let check_before = confirmation.metadata()?;
+            let mut check_bytes = Vec::new();
+            Read::by_ref(&mut confirmation).take((LIMIT + 1) as u64).read_to_end(&mut check_bytes)?;
+            let check_after = confirmation.metadata()?;
+            let check_visible = fs::symlink_metadata(p)?;
+            if bytes == check_bytes && check_visible.is_file()
+                && same_list_state(&visible, &check_before)
+                && same_list_state(&check_before, &check_after)
+                && same_list_state(&check_after, &check_visible)
+            {
+                return Ok((String::from_utf8(bytes).map_err(|_| err("清單必須是 UTF-8"))?, check_visible));
+            }
+        }
+        // Only corroborate a stale FUSE size. Never substitute different bytes.
+        if bytes.len() as u64 != after.len() && visible.is_file()
+            && stamp(&before)==stamp(&after) && stamp(&after)==stamp(&visible)
+            && super::publish_file::is_emulated_storage(p).unwrap_or(false)
+        {
+            if let Ok(full)=fs::canonicalize(p) {
+                if let Ok(rel)=full.strip_prefix("/storage/emulated") {
+                    let lower=Path::new("/data/media").join(rel);
+                    if rel.iter().next().and_then(|v|v.to_str()).and_then(|v|v.parse::<u32>().ok()).is_some()
+                        && fs::canonicalize(&lower).as_deref().ok()==Some(lower.as_path())
+                    {
+                        if let Ok(mut backing)=open(&lower) {
+                            let start=backing.metadata()?;
+                            let mut actual=Vec::new();
+                            Read::by_ref(&mut backing).take((LIMIT+1) as u64).read_to_end(&mut actual)?;
+                            if actual==bytes && start.len()==actual.len() as u64
+                                && stamp(&start)==stamp(&backing.metadata()?)
+                                && stamp(&start)==stamp(&fs::symlink_metadata(&lower)?)
+                                && stamp(&visible)==stamp(&fs::symlink_metadata(p)?)
+                            {
+                                eprintln!("LIST_SIZE_CORROBORATED visible={} actual={}",visible.len(),actual.len());
+                                return Ok((String::from_utf8(bytes).map_err(|_| err("清單必須是 UTF-8"))?,visible));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        detail = format!(
+            "fdStable={} pathMatches={} readSizeMatches={} stableExceptCtime={} statBytes={} readBytes={}",
+            stamp(&before) == stamp(&after),
+            stamp(&after) == stamp(&visible),
+            bytes.len() as u64 == after.len(),
+            stable_state, after.len(), bytes.len()
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
+    eprintln!("LIST_SNAPSHOT_UNSTABLE {detail}");
     Err(err("清單仍在變更，請稍後重試"))
 }
 
@@ -995,7 +1058,9 @@ impl Session {
             .join(path.file_name().ok_or_else(|| err("filename"))?);
         let (original, metadata) = read(&path)?;
         let after = fs::symlink_metadata(&path)?;
-        if stamp(&after) != stamp(&metadata) {
+        if !same_list_state(&after, &metadata)
+            || (stamp(&after) != stamp(&metadata) && !super::publish_file::is_emulated_storage(&path)?)
+        {
             return Err(err(&format!(
                 "清單已變更 {:?} {:?}",
                 stamp(&metadata),
@@ -1073,7 +1138,7 @@ fn icon_map_path(list:&Path)->io::Result<PathBuf> {
     let name=list.file_name().ok_or_else(||err("icon list name"))?;
     let tmp=PathBuf::from(std::env::var_os("TMPDIR").ok_or_else(||err("icon TMPDIR missing"))?);
     let meta=fs::symlink_metadata(&tmp)?;
-    if !tmp.is_absolute()||!meta.is_dir()||meta.uid()!=0||meta.mode()&0o077!=0||tmp.canonicalize()?!=tmp{return Err(err("icon TMPDIR must be private"));}
+    if !tmp.is_absolute()||!meta.is_dir()||meta.uid()!=0||meta.mode()&0o077!=0||!speedbackup_native_rs::host_identity(&tmp)?{return Err(err("icon TMPDIR must be private"));}
     use std::hash::{Hash,Hasher};
     let mut key=std::collections::hash_map::DefaultHasher::new();
     list.parent().ok_or_else(||err("icon parent"))?.canonicalize()?.hash(&mut key);
@@ -1084,7 +1149,7 @@ fn copy_remote_delete_icon_map(from: &Path, to: &Path) -> io::Result<String> {
     let tmp = PathBuf::from(std::env::var_os("TMPDIR").ok_or_else(|| err("icon TMPDIR missing"))?);
     for list in [from, to] {
         if list.file_name().and_then(|name| name.to_str()) != Some("remote_delete.json")
-            || !list.canonicalize()?.starts_with(&tmp)
+            || !list.canonicalize()?.ancestors().any(|p|speedbackup_native_rs::host_resolved_matches(&tmp,p))
         {
             return Err(err("invalid remote picker list"));
         }
@@ -1491,13 +1556,14 @@ fn bounded_output_limit(command:&mut Command,seconds:u64,limit:usize)->io::Resul
     let result = (|| {
         let stdout = child.stdout.take().ok_or_else(|| err("helper stdout"))?;
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        let reader=std::thread::spawn(move || {
             let mut out = Vec::new();
             let result = stdout.take((limit+1) as u64).read_to_end(&mut out);
             let _ = tx.send((result, out));
         });
         let (read, bytes) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .map_err(|_| err("helper timeout"))?;
+        if super::command_lifecycle::translated_arm(){let _=reader.join();}
         read?;
         if bytes.len() > limit { return Err(err("helper output limit")); }
         let text = String::from_utf8(bytes).map_err(|_| err("helper encoding"))?;
@@ -1524,11 +1590,16 @@ fn prepare_host_access(user:u32,sdk:u32) {
     requests.push(("/system/bin/cmd",vec!["appops","set","--user",&user,PACKAGE,"RUN_IN_BACKGROUND","allow"]));
     requests.push(("/system/bin/cmd",vec!["appops","set","--user",&user,PACKAGE,"RUN_ANY_IN_BACKGROUND","allow"]));
     // Separate bounded children: a rejected operation cannot mask an earlier failure.
-    std::thread::scope(|scope| {for (program,args) in requests {scope.spawn(move || {
+    let run=|(program,args):(&str,Vec<&str>)|{
         if !bounded_output(Command::new(program).args(&args),4).is_ok_and(|(s,_)|s.success()) {
             terminal_eprintln!("HOST_ACCESS_SETUP unavailable operation={}",args.join(" "));
         }
-    });}});
+    };
+    if super::command_lifecycle::translated_arm() {
+        requests.into_iter().for_each(run);
+    } else {
+        std::thread::scope(|scope| {for request in requests {scope.spawn(move ||run(request));}});
+    }
 }
 // This helper holds a Binder task token in memory for one editor session.
 // HTTP clients cannot choose a package/task or request an arbitrary launch.
@@ -2458,6 +2529,7 @@ mod web_menu;
 mod web_connection;
 #[path = "web_console.rs"]
 mod web_console;
+pub(super) use web_console::stop_supervised;
 #[path = "web_speedtest.rs"]
 mod web_speedtest;
 pub fn console(args:&[String])->i32 { web_console::run(args) }
@@ -2835,7 +2907,7 @@ fn appearance_request(stream: &mut UiStream, req: &Request) -> bool {
                 if req.method!="GET"{return Err(err("invalid export method"));}
                 let selected_archive=req.headers.get("x-speedbackup-diagnostic-archive").map(String::as_str).unwrap_or("");
                 let path=if selected_archive.is_empty(){PathBuf::from(std::env::var("SPEED_DEBUG_ARCHIVE").map_err(|_|err("尚無除錯包"))?)}else{super::diagnostic_session::source_path(selected_archive)?};
-                if !path.parent().is_some_and(|p| (p==Path::new(speedbackup_native_rs::host_path!("/.speedbackup/debug")) || (speedbackup_native_rs::host_user()==0 && p==Path::new("/data/speed_debug"))) && super::diagnostic_session::valid_debug_path(p) || (speedbackup_native_rs::host_user()==0 && p==Path::new("/data/.speedbackup/debug") && path.file_name().and_then(|n|n.to_str()).is_some_and(|n|super::diagnostic_session::source_path(&format!("script:{n}")).is_ok_and(|found|found==path)))) || path.canonicalize()?!=path || !path.file_name().is_some_and(|v|v.to_string_lossy().starts_with("speed_debug_")&&v.to_string_lossy().ends_with(".tar")){return Err(err("invalid archive"));}
+                if !path.parent().is_some_and(|p| (p==Path::new(speedbackup_native_rs::host_path!("/.speedbackup/debug")) || (speedbackup_native_rs::host_user()==0 && p==Path::new("/data/speed_debug"))) && super::diagnostic_session::valid_debug_path(p) || (speedbackup_native_rs::host_user()==0 && p==Path::new("/data/.speedbackup/debug") && path.file_name().and_then(|n|n.to_str()).is_some_and(|n|super::diagnostic_session::source_path(&format!("script:{n}")).is_ok_and(|found|found==path)))) || !speedbackup_native_rs::host_identity(&path)? || !path.file_name().is_some_and(|v|v.to_string_lossy().starts_with("speed_debug_")&&v.to_string_lossy().ends_with(".tar")){return Err(err("invalid archive"));}
                 let file=OpenOptions::new().read(true).custom_flags(speedbackup_native_rs::O_NOFOLLOW_NATIVE|speedbackup_native_rs::O_NONBLOCK).open(path)?;
                 let m=file.metadata()?;
                 if !m.is_file() || m.nlink()!=1 || m.len()==0 || m.len()>1024*1024*1024{return Err(err("invalid archive size"));}
@@ -2846,7 +2918,7 @@ fn appearance_request(stream: &mut UiStream, req: &Request) -> bool {
             }
             // Paths come only from the root-owned log menu, never HTTP input.
             let run=PathBuf::from(std::env::var("SPEED_DEBUG_RUN_DIR").map_err(|_|err("日誌入口尚未準備"))?);
-            if !super::diagnostic_session::valid_debug_path(&run) || run.canonicalize()?!=run || !run.is_dir(){return Err(err("invalid diagnostic directory"));}
+            if !super::diagnostic_session::valid_debug_path(&run) || !speedbackup_native_rs::host_identity(&run)? || !run.is_dir(){return Err(err("invalid diagnostic directory"));}
             let mut files=Vec::new();
             fn scan(root:&Path,dir:&Path,depth:usize,out:&mut Vec<String>)->io::Result<()> {
                 if depth>4 || out.len()>=256{return Ok(());}
@@ -2865,7 +2937,7 @@ fn appearance_request(stream: &mut UiStream, req: &Request) -> bool {
             }
             if req.method!="POST" || !files.iter().any(|f|f==selected) || !matches!(level,"ALL"|"ERROR"|"WARN"|"INFO"|"DEBUG"|"VERBOSE"|"FATAL"|"OTHER"){return Err(err("invalid log selection"));}
             let path=run.join(selected);
-            if path.canonicalize()?!=path{return Err(err("log link rejected"));}
+            if !speedbackup_native_rs::host_identity(&path)?{return Err(err("log link rejected"));}
             let mut file=OpenOptions::new().read(true).custom_flags(speedbackup_native_rs::O_NOFOLLOW_NATIVE|speedbackup_native_rs::O_NONBLOCK).open(path)?;
             let m=file.metadata()?;if !m.is_file(){return Err(err("invalid log file"));}
             use std::io::{Seek,SeekFrom};

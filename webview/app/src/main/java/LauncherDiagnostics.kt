@@ -51,11 +51,11 @@ internal object LauncherDiagnostics {
         }finally{if(child.isAlive)child.destroyForcibly()}
     }
     private fun capture(context:Context,reason:String,exit:Int?,root:Boolean,details:String):File {
-        require(reason in setOf("launcher_timeout","launcher_exit_failed","launcher_root_unavailable","launcher_entry_unregistered"))
+        require(reason in setOf("launcher_home_missing","launcher_timeout","launcher_exit_failed","launcher_root_unavailable","launcher_entry_unregistered"))
         val store=File(context.filesDir,"diagnostic-share");check(store.isDirectory||store.mkdirs())
         val id=UUID.randomUUID().toString()
         val directory=File(store,"launcher_$id");check(directory.mkdir())
-        val receipt=JSONObject().put("schema",1).put("reason",reason).put("exit",exit?:JSONObject.NULL)
+        val receipt=JSONObject().put("schema",1).put("sdk",android.os.Build.VERSION.SDK_INT).put("version",context.packageManager.getPackageInfo(context.packageName,0).versionName).put("reason",reason).put("exit",exit?:JSONObject.NULL)
             .put("time",System.currentTimeMillis()).put("rootAvailable",root).put("originalWork","untouched")
         File(directory,"reason.json").writeText(receipt.toString(2))
         File(directory,"launcher-output.log").writeText(details)
@@ -71,10 +71,12 @@ internal object LauncherDiagnostics {
                 umask 077
                 export SPEEDBACKUP_HOST_USER=$hostUser
                 stage=$(mktemp -d /data/local/tmp/sb-launch-diag.XXXXXXXX)
-                trap 'rm -f "${'$'}stage/speednative"; rmdir "${'$'}stage"' EXIT
-                unzip -p '$apk' assets/backend/tools/speednative > "${'$'}stage/speednative"
-                chmod 700 "${'$'}stage/speednative"
-                "${'$'}stage/speednative" speedscan startup-diagnostics $reason --stream
+                trap 'rm -rf "${'$'}stage"' EXIT
+                apk='$apk'
+                ${backendUnzip("stage", "assets/backend/tools/speednative")}
+                native="${'$'}stage/assets/backend/tools/speednative"
+                chmod 700 "${'$'}native"
+                "${'$'}native" speedscan startup-diagnostics $reason --stream
             """.trimIndent()
             try {
                 val transport=process(listOf("su","-c",command),directory,"native",40)

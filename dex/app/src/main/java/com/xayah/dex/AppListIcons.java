@@ -20,7 +20,7 @@ public final class AppListIcons {
    LinkedHashSet<String> names=new LinkedHashSet<>();
    try(BufferedReader input=new BufferedReader(new FileReader(args[1]))){String line;while((line=input.readLine())!=null&&names.size()<5000){if(line.length()<=255&&PACKAGE_NAME.matcher(line).matches())names.add(line);}}
    ArrayList<String> all=new ArrayList<>(names);File directory=new File(args[2]);
-   if(!directory.isDirectory()||!directory.getCanonicalPath().equals(directory.getAbsolutePath()))throw new IOException("icon directory");
+   if(!directory.isDirectory()||!GuardLifecycle.hostIdentity(directory))throw new IOException("icon directory");
    for(int offset=0;offset<all.size();offset+=20){
     if(android.os.SystemClock.elapsedRealtime()>=deadline)return 124;
     List<String> batch=all.subList(offset,Math.min(offset+20,all.size()));

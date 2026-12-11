@@ -70,10 +70,17 @@ fn soc_cpu_candidates(text: &str) -> Vec<String> {
     }
     out
 }
-fn soc_sources(table: &V, device: String, prop: impl Fn(&str)->String, cpu: &str) -> Vec<(String,String)> {
+fn soc_sources(table: &V, device: String, prop: impl Fn(&str)->String, machine: &str, cpu: &str) -> Vec<(String,String)> {
     let mut sources=vec![("argument".into(),device)];
     for key in ["ro.soc.model","ro.vendor.soc.model.part_name","ro.vendor.soc.model_name","ro.vendor.soc.model","ro.mediatek.platform"] {
         sources.push((key.into(),prop(key)));
+    }
+    let machine = machine.trim();
+    if soc_usable(machine) && machine.len() <= 256 {
+        let resolved = soc_resolve(table, &[machine.to_owned()]).0;
+        if resolved != "未知" && !resolved.ends_with("（系統回報）") {
+            sources.push(("soc0/machine".into(), machine.into()));
+        }
     }
     let cpu=soc_cpu_candidates(cpu);
     // Only a table-backed cpuinfo model may precede broad board/hardware properties.
@@ -656,7 +663,9 @@ fn execute(op: &str, v: &V, a: &Vars, file: &str) -> Result<Vec<V>, String> {
             use std::io::Read;
             let mut cpu=String::new();
             if let Ok(file)=std::fs::File::open("/proc/cpuinfo") { let _=file.take(256*1024).read_to_string(&mut cpu); }
-            let sources=soc_sources(v,var(a,"device"),device_property,&cpu);
+            // The kernel machine ID can distinguish chips sharing ro.board.platform.
+            let machine = std::fs::read_to_string("/sys/devices/soc0/machine").unwrap_or_default();
+            let sources=soc_sources(v,var(a,"device"),device_property,&machine,&cpu);
             let candidates:Vec<_>=sources.iter().map(|(_,value)|value.clone()).collect();
             let (name,spec)=soc_device_resolve(v,&candidates,&device_property("ro.product.brand"),&ram_product());
             let rom = super::diagnostic_session::detect_rom().replace(['\t','\r','\n']," ");
@@ -1796,21 +1805,27 @@ mod tests {
         ]);
         let choose=|sources: &[(String,String)]|soc_resolve(&table,&sources.iter().map(|(_,v)|v.clone()).collect::<Vec<_>>()).0;
         for key in ["ro.vendor.soc.model.part_name","ro.vendor.soc.model_name"] {
-            let sources=soc_sources(&table,String::new(),|k|if k==key{"SM8850".into()}else{String::new()},"");
+            let sources=soc_sources(&table,String::new(),|k|if k==key{"SM8850".into()}else{String::new()},"","");
             assert_eq!(choose(&sources),"Elite Gen 5");
         }
-        let sources=soc_sources(&table,"SM8750".into(),|_|String::new(),"Hardware : Qualcomm Technologies, Inc (SM8850)");
+        let sources=soc_sources(&table,"SM8750".into(),|_|String::new(),"","Hardware : Qualcomm Technologies, Inc (SM8850)");
         assert_eq!(choose(&sources),"Elite");
         assert!(soc_source_diagnostic(&table,&sources).contains("conflict=true"));
-        let sources=soc_sources(&table,"unknown".into(),|_|String::new(),"Hardware : MediaTek MT6991Z/TCZB");
+        let sources=soc_sources(&table,"unknown".into(),|_|String::new(),"","Hardware : MediaTek MT6991Z/TCZB");
         assert_eq!(choose(&sources),"9400+");
-        let sources=soc_sources(&table,String::new(),|_|String::new(),"Hardware : mystery-board");
+        let sources=soc_sources(&table,String::new(),|_|String::new(),"","Hardware : mystery-board");
         assert_eq!(choose(&sources),"mystery-board（系統回報）");
-        let sources=soc_sources(&table,"MT6991".into(),|_|String::new(),"Hardware : Generic ARM Board");
+        let sources=soc_sources(&table,"MT6991".into(),|_|String::new(),"","Hardware : Generic ARM Board");
         assert_eq!(soc_device_resolve(&table,&sources.iter().map(|(_,v)|v.clone()).collect::<Vec<_>>(),"Redmi","dali").0,"MediaTek Dimensity 9400+");
         assert_eq!(soc_cpu_candidates("Processor : ARMv8 Processor\nCPU part : 0xd05\nSerial : SM8750\nmodel name : ARM Cortex-A78"),Vec::<String>::new());
         assert_eq!(soc_cpu_candidates("Hardware: Qualcomm (SM8650-Q-AA)"),vec!["Qualcomm (SM8650-Q-AA)","SM8650-Q-AA"]);
-        assert!(soc_sources(&table,String::new(),|_|"N/A".into(),"").is_empty());
+        assert!(soc_sources(&table,String::new(),|_|"N/A".into(),"","").is_empty());
+        let shipped = parse(include_str!("../../tools/soc.json")).unwrap();
+        let sources = soc_sources(&shipped, String::new(), |key| {
+            if key == "ro.board.platform" { "sm6150".into() } else { String::new() }
+        }, "SDMMAGPIE\n", "");
+        let candidates: Vec<_> = sources.into_iter().map(|(_, value)| value).collect();
+        assert!(soc_resolve(&shipped, &candidates).0.contains("730"));
     }
     #[test]
     fn soc_board_fallback_requires_verified_identity_and_preserves_exact_sku() {

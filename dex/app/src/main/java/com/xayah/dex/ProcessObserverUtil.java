@@ -1459,11 +1459,14 @@ final class ProcessObserverUtil {
             return out.toString();
         }
         UidObserverLog log = new UidObserverLog(uid, out);
-        Object observer = new UidObserverBinder(log);
+        Object observer = null;
         boolean registered = false;
         try {
             Object am = HiddenApiServices.activity();
-            int flags = 1 | 2 | 4 | 8 | 32;
+            observer = HiddenApiReflection.invokeFlexible(
+                    HiddenApiReflection.classForNameCached("android.app.IUidObserver$Stub"),
+                    "asInterface", new UidObserverBinder(log));
+            int flags = android.os.Build.VERSION.SDK_INT <= 28 ? 1 | 2 | 4 | 8 : 1 | 2 | 4 | 8 | 32;
             try {
                 HiddenApiReflection.invokeFlexible(am, "registerUidObserver", observer, flags, -1, "speedbackup");
                 registered = true;
@@ -1692,7 +1695,9 @@ final class ProcessObserverUtil {
                     GLOBAL_TASK_STACK_REGISTERED = GLOBAL_TASK_SERVICE.isBinderAlive();
                     if (!GLOBAL_TASK_STACK_REGISTERED) throw new IllegalStateException("task service died during registration");
                     if (logSession != null) {
-                        logSession.logLine("PROCESS_OBSERVER_TASKSTACK_LISTEN_OK event_source=IActivityTaskManager.registerTaskStackListener true_event_driven=1 poll_proc=0 sleep_loop=0 lifecycle=daemon-global");
+                        String manager = Build.VERSION.SDK_INT < 29 ? "IActivityManager" : "IActivityTaskManager";
+                        logSession.logLine("PROCESS_OBSERVER_TASKSTACK_LISTEN_OK event_source=" + manager
+                                + ".registerTaskStackListener true_event_driven=1 poll_proc=0 sleep_loop=0 lifecycle=daemon-global");
                     }
                 } catch (Throwable t) {
                     GLOBAL_TASK_STACK_LISTENER = null;
@@ -3013,10 +3018,10 @@ final class ProcessObserverUtil {
                         name = "onUidStateChanged";
                         try { procState = data.readInt(); } catch (Throwable ignored) {}
                         try { seq = data.readLong(); } catch (Throwable ignored) {}
-                        try { capability = data.readInt(); } catch (Throwable ignored) {}
+                        if (data.dataAvail() >= 4) capability = data.readInt();
                         break;
                     case 4:
-                        name = "onUidProcAdjChanged";
+                        name = android.os.Build.VERSION.SDK_INT <= 28 ? "onUidCachedChanged" : "onUidProcAdjChanged";
                         break;
                     default:
                         name = "uidObserverCode" + code;
@@ -3295,6 +3300,10 @@ final class ProcessObserverUtil {
                     data.enforceInterface(DESCRIPTOR);
                     int pid = data.readInt();
                     int uid = data.readInt();
+                    if (android.os.Build.VERSION.SDK_INT <= 28 && safeDataAvail(data) == 0) {
+                        dispatchProcessEvent("onProcessDied", pid, uid, "dead", "true", code);
+                        return true;
+                    }
                     int serviceTypes = data.readInt();
                     dispatchProcessEvent("onForegroundServicesChanged", pid, uid, "serviceTypes", String.valueOf(serviceTypes), code);
                     return true;
@@ -3329,6 +3338,7 @@ final class ProcessObserverUtil {
     }
 
     private static Object activityTaskService() throws Exception {
+        if (Build.VERSION.SDK_INT < 29) return HiddenApiServices.activity();
         return HiddenApiServices.interfaceService("activity_task", "android.app.IActivityTaskManager$Stub");
     }
 
@@ -3342,6 +3352,10 @@ final class ProcessObserverUtil {
             atm = activityTaskService();
         } catch (Throwable ignored) {
             return null;
+        }
+
+        if (Build.VERSION.SDK_INT < 29) {
+            return topFromRootTaskInfo(invokeNoThrow(atm, "getFocusedStackInfo"), "activity.getFocusedStackInfo", userId);
         }
 
         TopSnapshot top = topFromRootTaskInfo(invokeNoThrow(atm, "getFocusedRootTaskInfo"), "activity_task.getFocusedRootTaskInfo", userId);

@@ -11,8 +11,8 @@ TOOLS_PATH="${TOOLS_PATH:-}"
 TEST_LOG_DIR="${TEST_LOG_DIR:-${PWD:-.}}"
 TEST_LOG_FILE="${TEST_LOG_FILE:-$TEST_LOG_DIR/dex_check.log}"
 TEST_SUMMARY_FILE="${TEST_SUMMARY_FILE:-$TEST_LOG_DIR/dex_full_test.summary}"
-DEX_CHECK_VERSION="v1467"
-DEX_CHECK_BUILD="v1468"
+DEX_CHECK_VERSION="v1498"
+DEX_CHECK_BUILD="v1498"
 BACKUP_WIFI_ENABLE="${BACKUP_WIFI_ENABLE:-1}"
 SB_SELFTEST_LEVEL="${SB_SELFTEST_LEVEL:-quick}"
 SELFTEST_SCRIPT_VERSION="${SELFTEST_SCRIPT_VERSION:-$DEX_CHECK_VERSION}"
@@ -40,12 +40,20 @@ if [ -z "${DEX_CHECK_TMPDIR:-}" ]; then
 fi
 # Match GuardLifecycle's private, canonical run-directory contract. Never
 # fall back to shared /data/local/tmp or remove a caller-owned directory.
+# Only Android's owner-user prefix may change. The entire private suffix must match.
+_speed_host_identity() {
+	local _path="$1" _real
+	_real="$(readlink -f "$_path")" || return 1
+	[[ $_real = "$_path" ]] && return 0
+	[[ $SPEEDBACKUP_HOST_USER = 0 && $_path = "$SPEEDBACKUP_FILES"/* &&
+		$_real = "/data/data/${_path#/data/user/0/}" && $(readlink -f /data/user/0) = /data/data ]]
+}
 case "$DEX_CHECK_TMPDIR" in
 	/data/local/tmp/.run_*|${SPEEDBACKUP_FILES}/.r/t/.run_*|${SPEEDBACKUP_FILES}/.speedbackup_tmp/.run_*) ;;
 	*) echo 'Unsafe dex_check run directory' >&2; exit 1 ;;
 esac
 if [ ! -d "$DEX_CHECK_TMPDIR" ] || [ -L "$DEX_CHECK_TMPDIR" ] ||
-	[ "$(readlink -f "$DEX_CHECK_TMPDIR")" != "$DEX_CHECK_TMPDIR" ] ||
+	! _speed_host_identity "$DEX_CHECK_TMPDIR" ||
 	[ "$(stat -c '%u:%a' "$DEX_CHECK_TMPDIR")" != '0:700' ]; then
 	echo 'dex_check requires a root-owned mode 0700 run directory' >&2
 	exit 1
@@ -205,8 +213,8 @@ _root_caps=""
 if [ -x "$_unixsock" ]; then _root_caps="$("$_unixsock" capabilities 2>/dev/null)"; fi
 for _root_cap in unixsock.stream_relay.v1 unixsock.plain_response_eof.v1 unixsock.root_request_framing.v1 unixsock.root_request_snapshot.v1; do
 	case " $_root_caps " in
-	*" $_root_cap "*) ok "Root native 請求安全能力" "$_root_cap" ;;
-	*) critical_fail "Root native 請求安全能力" "missing=$_root_cap，請一起更新 tools.sh 與 speednative" ;;
+		*" $_root_cap "*) ok "Root native 請求安全能力" "$_root_cap" ;;
+		*) critical_fail "Root native 請求安全能力" "missing=$_root_cap，請一起更新 tools.sh 與 speednative" ;;
 	esac
 done
 
@@ -333,24 +341,24 @@ if [ -x "$_ew_bin" ]; then
 	_ew_caps="$(printf '%s\n' "$_ew_caps" | head -n 3)"
 	printf '%s\n' "$_ew_caps" > "$TEST_LOG_DIR/eventwait_capabilities.txt" 2>/dev/null
 	case " $_ew_caps " in
-	*" eventwait.fifo_process_identity.v1 "*) ok "eventwait FIFO process identity" "present" ;;
-	*) critical_fail "eventwait FIFO process identity" "missing；執行時使用 Shell FIFO 相容路徑，套件完整性檢查不通過，請同步更新配套 speednative" ;;
+		*" eventwait.fifo_process_identity.v1 "*) ok "eventwait FIFO process identity" "present" ;;
+		*) critical_fail "eventwait FIFO process identity" "missing；執行時使用 Shell FIFO 相容路徑，套件完整性檢查不通過，請同步更新配套 speednative" ;;
 	esac
 	case " $_ew_caps " in
-	*" eventwait.fifo_emit_nonblocking.v1 "*) ok "eventwait FIFO 非阻塞通知" "present" ;;
-	*) critical_fail "eventwait FIFO 非阻塞通知" "missing；執行時省略通知並以 child exit/fatal file 判斷，請同步更新配套 speednative" ;;
+		*" eventwait.fifo_emit_nonblocking.v1 "*) ok "eventwait FIFO 非阻塞通知" "present" ;;
+		*) critical_fail "eventwait FIFO 非阻塞通知" "missing；執行時省略通知並以 child exit/fatal file 判斷，請同步更新配套 speednative" ;;
 	esac
 	case " $_ew_caps " in
-	*" eventwait.tar_progress_extract_total.v1 "*)
-		case " $_ew_caps " in
-		*" eventwait.tty_write_retry.v2 "*) ok "tar 進度與非阻塞訊息輸出" "present" ;;
-		*) critical_fail "native 終端訊息輸出" "缺少非阻塞 tty-write 能力" ;;
-		esac ;;
-	*) critical_fail "tar 非阻塞即時進度" "missing；備份仍可執行但無即時位元組顯示，請同步更新配套 speednative" ;;
+		*" eventwait.tar_progress_extract_total.v1 "*)
+			case " $_ew_caps " in
+				*" eventwait.tty_write_retry.v2 "*) ok "tar 進度與非阻塞訊息輸出" "present" ;;
+				*) critical_fail "native 終端訊息輸出" "缺少非阻塞 tty-write 能力" ;;
+			esac ;;
+		*) critical_fail "tar 非阻塞即時進度" "missing；備份仍可執行但無即時位元組顯示，請同步更新配套 speednative" ;;
 	esac
 	case " $_ew_caps " in
-	*" eventwait.tty_relay.v2 "*) ok "常駐終端訊息輸出" "present" ;;
-	*) critical_fail "常駐終端訊息輸出" "missing；執行時回退單次輸出，請同步更新配套 speednative" ;;
+		*" eventwait.tty_relay.v2 "*) ok "常駐終端訊息輸出" "present" ;;
+		*) critical_fail "常駐終端訊息輸出" "missing；執行時回退單次輸出，請同步更新配套 speednative" ;;
 	esac
 	if [ "$_ew_caps_rc" -eq 0 ] && printf '%s\n' "$_ew_caps" | grep -F "eventwait.pidfd_open.v1" >/dev/null 2>&1 && printf '%s\n' "$_ew_caps" | grep -F "eventwait.pid_exit_pidfd.v1" >/dev/null 2>&1; then ok "eventwait pidfd capability" "present"; else critical_fail "eventwait pidfd capability" "rc=$_ew_caps_rc $_ew_caps，請重編/替換 eventwait"; fi
 	_ew_probe="$($_ew_bin pidfd-probe $$ 2>/dev/null)"; _ew_probe_rc=$?
@@ -370,15 +378,15 @@ if [ -x "$_cg_bin" ]; then
 	_cg_backend_out="$(printf '%s\n' "$_cg_backend_out" | head -n 20)"
 	printf '%s\n' "$_cg_backend_out" > "$TEST_LOG_DIR/cgfreezer_backend_probe.txt" 2>/dev/null
 	if [ "$_cg_backend_rc" -eq 0 ] && printf '%s\n' "$_cg_backend_out" | grep -q 'preferred='; then ok "cgroup backend selector 探測" "rc=0"; else critical_fail "cgroup backend selector 探測" "rc=$_cg_backend_rc"; fi
-		# + cgfreezer keeps backend-select-cache-v1 in the CAPS payload, not in the no-arg usage line.
-		# The no-arg usage is intentionally short, so fall back to checking the binary payload directly.
-		if printf '%s\n' "$_cg_usage" | grep -F "backend-select-cache-v1" >/dev/null 2>&1; then
-			ok "cgroup backend 快取 capability" "present usage"
-		elif grep -F "backend-select-cache-v1" "$_cg_bin" >/dev/null 2>&1; then
-			ok "cgroup backend 快取 capability" "present binary"
-		else
-			critical_fail "cgroup backend 快取 capability" "missing backend-select-cache-v1，請重編/替換 cgfreezer"
-		fi
+	# + cgfreezer keeps backend-select-cache-v1 in the CAPS payload, not in the no-arg usage line.
+	# The no-arg usage is intentionally short, so fall back to checking the binary payload directly.
+	if printf '%s\n' "$_cg_usage" | grep -F "backend-select-cache-v1" >/dev/null 2>&1; then
+		ok "cgroup backend 快取 capability" "present usage"
+	elif grep -F "backend-select-cache-v1" "$_cg_bin" >/dev/null 2>&1; then
+		ok "cgroup backend 快取 capability" "present binary"
+	else
+		critical_fail "cgroup backend 快取 capability" "missing backend-select-cache-v1，請重編/替換 cgfreezer"
+	fi
 	_cg_wchan_out="$($_cg_bin proc-wchan -1 $$ any 2>/dev/null)"; _cg_wchan_rc=$?
 	_cg_wchan_out="$(printf '%s\n' "$_cg_wchan_out" | head -n 80)"
 	printf '%s\n' "$_cg_wchan_out" > "$TEST_LOG_DIR/cgfreezer_wchan_smoke.txt" 2>/dev/null
@@ -390,11 +398,11 @@ fi
 
 _ss_bin="$(command -v speedscan 2>/dev/null)"; [ -n "$_ss_bin" ] || _ss_bin="${SPEEDBACKUP_FILES}/.speedbackup/tools/speedscan"
 if [ -x "$_ss_bin" ]; then
-		# speedscan contract is capability-only. Do not grep usage/help text or exact --version;
-		# help wording and VERSION are diagnostic-only and may legitimately lag behind capabilities.
-		_ss_usage="$($_ss_bin 2>&1 | head -n 120)"
-		printf '%s\n' "$_ss_usage" > "$TEST_LOG_DIR/speedscan_usage.txt" 2>/dev/null
-		ok "speedscan help/version contract" "diagnostic-only capability-gated"
+	# speedscan contract is capability-only. Do not grep usage/help text or exact --version;
+	# help wording and VERSION are diagnostic-only and may legitimately lag behind capabilities.
+	_ss_usage="$($_ss_bin 2>&1 | head -n 120)"
+	printf '%s\n' "$_ss_usage" > "$TEST_LOG_DIR/speedscan_usage.txt" 2>/dev/null
+	ok "speedscan help/version contract" "diagnostic-only capability-gated"
 	_ss_caps="$($_ss_bin capabilities 2>/dev/null)"; _ss_caps_rc=$?
 	_ss_caps="$(printf '%s\n' "$_ss_caps" | tr ',[:space:]' '\n')"
 	printf '%s\n' "$_ss_caps" > "$TEST_LOG_DIR/speedscan_capabilities.txt" 2>/dev/null
@@ -879,11 +887,11 @@ if [ "$_inv_rc" -eq 0 ] && printf '%s\n' "$_inv_out" | _json_cmd -e inventory-sc
 _xposed_getlist_out="$(run_class_stdout "$HIDDEN_CLASS" appInventoryGetlist "$USER_ID" "$PKG" refresh 2>/dev/null)"; _xposed_getlist_rc=$?
 printf '%s\n' "$_xposed_getlist_out" > "$TEST_LOG_DIR/appinventory_xposed_facts.tsv" 2>/dev/null
 if [ "$_xposed_getlist_rc" -eq 0 ] \
-    && printf '%s\n' "$_xposed_getlist_out" | grep -q '^#META[[:space:]]xposedFramework[[:space:]]' \
-    && printf '%s\n' "$_xposed_getlist_out" | grep -q '^#META[[:space:]]xposedModules[[:space:]]'; then
-    ok "Xposed 模組/框架 facts" "rc=0 positive-evidence-only=1"
+	&& printf '%s\n' "$_xposed_getlist_out" | grep -q '^#META[[:space:]]xposedFramework[[:space:]]' \
+	&& printf '%s\n' "$_xposed_getlist_out" | grep -q '^#META[[:space:]]xposedModules[[:space:]]'; then
+	ok "Xposed 模組/框架 facts" "rc=0 positive-evidence-only=1"
 else
-    critical_fail "Xposed 模組/框架 facts" "rc=$_xposed_getlist_rc"
+	critical_fail "Xposed 模組/框架 facts" "rc=$_xposed_getlist_rc"
 fi
 
 _device_facts_out="$(run_class_stdout "$HIDDEN_CLASS" deviceFacts 2>/dev/null)"; _device_facts_rc=$?
@@ -943,8 +951,8 @@ _dex_check_finish() {
 _discovery_caps="$(run_class_stdout com.xayah.dex.WebDavDiscoveryUtil capabilities 2>/dev/null)"
 _discovery_caps_rc=$?
 if [ "$_discovery_caps_rc" -eq 0 ] && printf '%s\n' "$_discovery_caps" | tr ',[:space:]' '\n' | grep -Fx 'webdav.lan_discovery.v1' >/dev/null 2>&1; then
-    ok "WebDAV內網探測" "anonymous/read-only/deadline"
+	ok "WebDAV內網探測" "anonymous/read-only/deadline"
 else
-    critical_fail "WebDAV內網探測" "rc=$_discovery_caps_rc 配套Dex缺少webdav.lan_discovery.v1"
+	critical_fail "WebDAV內網探測" "rc=$_discovery_caps_rc 配套Dex缺少webdav.lan_discovery.v1"
 fi
 _dex_check_finish

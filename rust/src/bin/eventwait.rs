@@ -1215,7 +1215,7 @@ fn cleanup_owned(run_id: &str, tmpdir: &str) -> i32 {
     let run = Path::new(tmpdir);
     let base = Path::new(if tmpdir.starts_with(speedbackup_native_rs::host_path!("/.speedbackup_tmp/")) {speedbackup_native_rs::host_path!("/.speedbackup_tmp")} else {speedbackup_native_rs::host_path!("/.r/t")});
     let private_root_dir = |p: &Path| {
-        fs::canonicalize(p).map(|v| v == p).unwrap_or(false)
+        speedbackup_native_rs::host_identity(p).unwrap_or(false)
             && fs::symlink_metadata(p)
                 .map(|m| m.is_dir() && m.uid() == 0 && m.mode() & 0o077 == 0)
                 .unwrap_or(false)

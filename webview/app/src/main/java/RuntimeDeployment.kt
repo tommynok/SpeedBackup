@@ -16,6 +16,41 @@ import java.io.File
             "; else $sh; fi"
     }
 
+// Emit this only inside extraction branches. The already-deployed path
+// performs no shell probes and does not start a VM.
+internal fun backendUnzip(directory: String, entry: String, deployed: Boolean = false): String {
+    val target = "\"\$$directory\""
+    val options = "-oq \"\$apk\" ${quote(entry)} -d $target"
+    val required = if (entry == "assets/backend/*") {
+        listOf("start.sh", "backup_settings.json").map { "assets/backend/$it" } +
+            listOf("speednative", "classes.dex.payload", "tools.sh", "busybox", "cmd",
+                "dex_check.sh", "find", "keycheck", "smbclient", "soc.json", "tar", "zstd")
+                .map { "assets/backend/tools/$it" }
+    } else listOf(entry)
+    val paths = required.joinToString(" ") { quote(it) }
+    val bootstrap = """CLASSPATH="${'$'}apk" /system/bin/app_process /system/bin io.github.yawasau.speedbackup.webview.BackendBootstrap "${'$'}extract_dir" >&2 &&
+        chmod 700 "${'$'}extract_dir/busybox" && extract_backend "${'$'}extract_dir/busybox" unzip"""
+    val installed = if (deployed) """ || extract_backend "${'$'}tools/busybox" unzip""" else ""
+    // Older unzip implementations can return zero after skipping requested entries.
+    // Check the staged files before letting the deployment touch the live runtime.
+    return """
+        (
+            extract_dir=$target
+            extract_backend() {
+                "${'$'}@" $options || return 1
+                for entry_path in $paths; do
+                    extracted="${'$'}extract_dir/${'$'}entry_path"
+                    [ -f "${'$'}extracted" ] && [ ! -L "${'$'}extracted" ] && [ -s "${'$'}extracted" ] || {
+                        printf 'BACKEND_UNZIP_MISSING tool=%s entry=%s stage=%s\n' "${'$'}1" "${'$'}entry_path" "${'$'}extract_dir" >&2
+                        return 1
+                    }
+                done
+            }
+            { command -v unzip >/dev/null 2>&1 && extract_backend unzip$installed || { $bootstrap; }; }
+        ) >/dev/null || exit 1
+    """.trimIndent()
+}
+
 // Both paths publish the same payload under deploy.lock and the console locks.
 internal fun deploymentScript(filesDir: File, apk: String, release: String, hostUser: Int, background: Boolean): String {
     val base = File(filesDir, ".speedbackup")
@@ -89,9 +124,9 @@ internal fun deploymentScript(filesDir: File, apk: String, release: String, host
                                 exec 7<"${'$'}legacy_lock"
                                 lock_idle <&7
                             fi
-                            stage="${'$'}(mktemp -d stage.XXXXXXXX)"
+                            stage="${'$'}(mktemp -d "${'$'}base/stage.XXXXXXXX")"
                             trap 'rm -rf "${'$'}stage"' EXIT
-                            unzip -oq "${'$'}apk" 'assets/backend/*' -d "${'$'}stage"
+                            ${backendUnzip("stage", "assets/backend/*")}
                             payload="${'$'}stage/assets/backend"
                             mv "${'$'}payload/tools/classes.dex.payload" "${'$'}payload/tools/classes.dex"
                             chmod 700 "${'$'}payload/start.sh" "${'$'}payload"/tools/*

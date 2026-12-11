@@ -9,6 +9,9 @@ import java.util.concurrent.TimeUnit;
 
 /** Creation-only scope on this Java thread; never a process domain transition. */
 final class UiSocketLabel {
+    // Android arm64 NDK sys/socket.h defines SOCK_CLOEXEC as O_CLOEXEC.
+    // The Java SOCK_CLOEXEC field only exists from API 29. Keep atomic creation.
+    private static final int SOCKET_CLOEXEC = 0x80000;
     private static final String ATTR="/proc/thread-self/attr/sockcreate";
     static boolean needsLabel(String domain) {
         return domain.equals("u:r:magisk:s0")||domain.equals("u:r:ksu:s0")||domain.equals("u:r:su:s0");
@@ -54,7 +57,7 @@ final class UiSocketLabel {
             write(context.getBytes(StandardCharsets.US_ASCII));
             // Exactly one native socket syscall: no Java lazy socket creation,
             // callbacks, workers, Binder, or logging while the override is set.
-            fd=Os.socket(OsConstants.AF_UNIX,OsConstants.SOCK_STREAM|OsConstants.SOCK_CLOEXEC,0);
+            fd=Os.socket(OsConstants.AF_UNIX,OsConstants.SOCK_STREAM|SOCKET_CLOEXEC,0);
             write(new byte[]{0});if(read().length!=0)throw new IOException("socket scope reset");reset=true;
         }finally{
             if(!reset){

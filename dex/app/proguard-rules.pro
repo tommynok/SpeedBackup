@@ -2,9 +2,9 @@
 -keep class com.xayah.dex.TimelineUtil { public static void main(java.lang.String[]); }
 -keep class com.xayah.dex.NotificationUtil { public static void main(java.lang.String[]); }
 -keep class com.xayah.dex.NetworkUtil { public static void main(java.lang.String[]); }
+-keep class com.xayah.dex.ApkMinimumSdk { public static void main(java.lang.String[]); }
 -keep class com.xayah.dex.SsaidUtil { public static void main(java.lang.String[]); }
 -keep class com.xayah.dex.HttpUtil { public static void main(java.lang.String[]); }
--keep class com.xayah.dex.CCUtil { public static void main(java.lang.String[]); }
 -keep class com.xayah.dex.WebDavUtil { public static void main(java.lang.String[]); }
 
 -keep class android.** { *; }
@@ -41,9 +41,6 @@
 
 # SpeedBackup r501: keep root daemon supervisor CLI entry; R8 may strip it because it is only invoked from tools.sh app_process.
 -keep class com.xayah.dex.DaemonSupervisorUtil { *; }
-
-# SpeedBackup r43: keep inventory helper used by HiddenApiUtil/root daemon.
--keep class com.xayah.dex.AppInventoryUtil { *; }
 
 # SpeedBackup r201: durable display-timeout transaction and watchdog must survive R8.
 

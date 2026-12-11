@@ -79,14 +79,20 @@ pub(crate) fn classify(
     }
     // One pass retains both terminal facts: seeing Success alone must not
     // short-circuit before a contradictory Failure later in the same capture.
-    let (mut success, mut failure) = (false, false);
+    let (mut success, mut failure, mut older_sdk, mut not_apk) = (false, false, false, false);
     for line in text.lines() {
         success |= line == "Success";
-        failure |= line.starts_with("Failure [") && line.ends_with(']');
+        if let Some(reason) = line.strip_prefix("Failure [").and_then(|s| s.strip_suffix(']')) {
+            failure = true;
+            older_sdk |= reason.starts_with("INSTALL_FAILED_OLDER_SDK:");
+            not_apk |= reason.starts_with("INSTALL_PARSE_FAILED_NOT_APK:");
+        }
         if success && failure { break; }
     }
     match (code, success, failure) {
         (0, true, false) => ("success", "-".into()),
+        (1 | 7, false, true) if older_sdk && !not_apk => ("older_sdk", "-".into()),
+        (1 | 4, false, true) if not_apk && !older_sdk => ("parse_failure", "-".into()),
         (1, false, true) => ("failure", "-".into()),
         _ => ("unknown", "-".into()),
     }
@@ -258,6 +264,14 @@ mod tests {
             (0, "Success\n", true, "success"),
             (0, "Success\r\n", true, "success"),
             (1, "Failure [denied]\n", true, "failure"),
+            (7, "Failure [INSTALL_FAILED_OLDER_SDK: requires API 32]\n", true, "older_sdk"),
+            (1, "Failure [INSTALL_FAILED_OLDER_SDK: requires API 32]\n", true, "older_sdk"),
+            (7, "Failure [INSTALL_FAILED_OLDER_SDK: requires API 32]\nSuccess\n", true, "unknown"),
+            (7, "Failure [INSTALL_FAILED_OLDER_SDK: requires API 32]\n", false, "unknown"),
+            (7, "Failure [denied]\n", true, "unknown"),
+            (4, "Failure [INSTALL_PARSE_FAILED_NOT_APK: invalid name]\n", true, "parse_failure"),
+            (1, "Failure [INSTALL_PARSE_FAILED_NOT_APK: invalid name]\n", true, "parse_failure"),
+            (4, "Failure [INSTALL_PARSE_FAILED_NOT_APK: invalid name]\n", false, "unknown"),
             (124, "Success\n", true, "unknown"),
             (0, "Success\nFailure [bad]\n", true, "unknown"),
             (1, "Failure [bad]\nSuccess\n", true, "unknown"),

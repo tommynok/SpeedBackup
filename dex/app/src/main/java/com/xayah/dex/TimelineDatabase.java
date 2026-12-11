@@ -105,7 +105,7 @@ final class TimelineDatabase {
     private static File emptyAux(File work) throws Exception {
         require(work!=null && Os.stat(work.getPath()).st_uid==0,"aux_work_invalid");
         File dir=new File(work,"auxiliary");
-        require(dir.getCanonicalFile().equals(dir.getAbsoluteFile()),"aux_work_invalid");
+        require(GuardLifecycle.hostIdentity(dir),"aux_work_invalid");
         if(!dir.exists())require(dir.mkdir(),"aux_work_create_failed");
         require(OsConstants.S_ISDIR(Os.lstat(dir.getPath()).st_mode) && Os.stat(dir.getPath()).st_uid==0,"aux_work_invalid");
         Os.chmod(dir.getPath(),0700);

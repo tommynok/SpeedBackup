@@ -573,7 +573,7 @@ public final class TimelineUtil {
         String report=System.getenv("SPEEDBACKUP_SELECTION_REPORT");
         need(report!=null,"timeline_selection_report_missing");
         File root=new File(report),parent=file.getAbsoluteFile().getParentFile();
-        need(root.isAbsolute()&&root.getAbsoluteFile().equals(root.getCanonicalFile())
+        need(root.isAbsolute()&&GuardLifecycle.hostIdentity(root)
                 &&root.equals(parent)&&file.getName().equals("timeline-targets"),"timeline_selection_report_path");
         android.system.StructStat stat=Os.lstat(root.getPath());
         need(OsConstants.S_ISDIR(stat.st_mode)&&stat.st_uid==0&&(stat.st_mode&0777)==0700,"timeline_selection_report_identity");

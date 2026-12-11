@@ -150,6 +150,7 @@ public class HiddenApiUtil {
         DaemonOutput.current().println("  storageMediaFacts USER_ID  輸出 emulated/data/media/storage facts TSV");
         DaemonOutput.current().println("  storageVolumeFacts USER_ID [PATH]  輸出 File/StorageManager volume facts TSV");
         DaemonOutput.current().println("  homeImeLauncherFacts USER_ID [refresh]  輸出 default HOME/IME 與 launcher candidates facts TSV");
+        DaemonOutput.current().println("  restoreFrameworkFacts USER_ID PATH  一次輸出還原需要的四組系統資訊");
         DaemonOutput.current().println("  uidNetBlockStart USER_ID PACKAGE [netpolicy|auto|netd|none] [LOG_PATH]  daemon 內啟動高風險 App per-UID 網路封鎖；優先 INetworkPolicyManager direct，netd 為手動 hard mode");
         DaemonOutput.current().println("  uidNetBlockStop TOKEN [USER_ID PACKAGE]  停止 per-UID 網路封鎖並驗證還原");
         DaemonOutput.current().println("  uidNetBlockStatus  列出 daemon 內 UID 網路封鎖狀態");
@@ -204,8 +205,13 @@ public class HiddenApiUtil {
                 getPackageLabel(args);
                 break;
             case "restoreInternalClearQuiet":
+            case "restoreInternalClearFrozen":
             case "restoreInternalClear":
             case "restoreInternalPermissions":
+            case "verifyUidFrozen":
+            case "snapshotUidFrozen":
+            case "verifyUidFrozenContinuity":
+            case "verifyPkgGone":
                 internalFileOperation(args);
                 break;
             case "getAppRestorePolicy":
@@ -276,6 +282,9 @@ public class HiddenApiUtil {
                 break;
             case "homeImeLauncherFacts":
                 homeImeLauncherFacts(args);
+                break;
+            case "restoreFrameworkFacts":
+                DaemonOutput.current().print(restoreFrameworkFactsOutput(args));
                 break;
             case "deviceFacts":
                 deviceFacts();
@@ -606,6 +615,9 @@ public class HiddenApiUtil {
         if ("homeImeLauncherFacts".equals(command)) {
             return homeImeLauncherFactsDaemonCommand(cmdArgs);
         }
+        if ("restoreFrameworkFacts".equals(command)) {
+            return new DaemonRunResult(0, restoreFrameworkFactsOutput(cmdArgs));
+        }
         if ("processObserverWatch".equals(command)) {
             return processObserverWatchDaemonCommand(cmdArgs);
         }
@@ -787,7 +799,7 @@ public class HiddenApiUtil {
             oldOut = DaemonOutput.begin(baos);
             if ("getPackageUid".equals(command)) {
                 rc = getPackageUidCommand(cmdArgs);
-            } else if ("restoreInternalClearQuiet".equals(command) || "restoreInternalClear".equals(command) || "restoreInternalPermissions".equals(command)) {
+            } else if ("restoreInternalClearQuiet".equals(command) || "restoreInternalClearFrozen".equals(command) || "restoreInternalClear".equals(command) || "restoreInternalPermissions".equals(command) || "verifyUidFrozen".equals(command) || "snapshotUidFrozen".equals(command) || "verifyUidFrozenContinuity".equals(command) || "verifyPkgGone".equals(command)) {
                 internalFileOperation(cmdArgs);
                 rc = 0;
             } else if ("getAppRestorePolicy".equals(command)) {
@@ -926,7 +938,35 @@ public class HiddenApiUtil {
     /** Combines the live PackageManager gate and the native mutation in one Dex request. */
     private static void internalFileOperation(String[] args) {
         try {
-            if ("restoreInternalClear".equals(args[0]) || "restoreInternalClearQuiet".equals(args[0])) {
+            if ("verifyUidFrozen".equals(args[0])) {
+                if (args.length != 3) throw new IllegalArgumentException("verifyUidFrozen USER PACKAGE");
+                String[] policy=appRestorePolicy(new String[]{"getAppRestorePolicy",args[1],args[2]});
+                NativeFileClient.run("uid-frozen-check",policy[0]);
+            } else if ("snapshotUidFrozen".equals(args[0])) {
+                if (args.length != 4) throw new IllegalArgumentException("snapshotUidFrozen USER PACKAGE SNAPSHOT_FILE");
+                String[] policy=appRestorePolicy(new String[]{"getAppRestorePolicy",args[1],args[2]});
+                NativeFileClient.run("uid-frozen-snapshot",policy[0],args[3]);
+            } else if ("verifyUidFrozenContinuity".equals(args[0])) {
+                if (args.length != 4) throw new IllegalArgumentException("verifyUidFrozenContinuity USER PACKAGE SNAPSHOT_FILE");
+                String[] policy=appRestorePolicy(new String[]{"getAppRestorePolicy",args[1],args[2]});
+                NativeFileClient.run("uid-frozen-continuity",policy[0],args[3]);
+            } else if ("verifyPkgGone".equals(args[0])) {
+                boolean conditional=args.length==4 && "if-gone".equals(args[3]);
+                if (args.length != 3 && !conditional) throw new IllegalArgumentException("verifyPkgGone USER PACKAGE [if-gone]");
+                int user=Integer.parseInt(args[1]);
+                if (conditional) {
+                    boolean gone=NativeFileClient.run("pkg-gone-if-gone",Integer.toString(user),args[2]);
+                    DaemonOutput.current().println(gone ? "PKG_GONE_COMPLETE" : "PKG_GONE_GUARD_REQUIRED");
+                    return;
+                }
+                NativeFileClient.run("pkg-gone-check",Integer.toString(user),args[2]);
+            } else if ("restoreInternalClearFrozen".equals(args[0])) {
+                if (args.length != 5) throw new IllegalArgumentException("restoreInternalClearFrozen USER PACKAGE KIND TARGET");
+                String[] policy=appRestorePolicy(new String[]{"getAppRestorePolicy",args[1],args[2],args[3]});
+                String target="/data/"+args[3]+"/"+Integer.parseInt(args[1])+"/"+args[2];
+                if (!target.equals(args[4])) throw new IllegalArgumentException("internal target mismatch");
+                NativeFileClient.run("internal-tree-clear-frozen",target,policy[0],args[3],args[2]);
+            } else if ("restoreInternalClear".equals(args[0]) || "restoreInternalClearQuiet".equals(args[0])) {
                 boolean conditional="restoreInternalClearQuiet".equals(args[0]) && args.length==6 && "if-gone".equals(args[5]);
                 if (args.length != 5 && !conditional) throw new IllegalArgumentException("restoreInternalClear USER PACKAGE KIND TARGET");
                 String[] policy=appRestorePolicy(new String[]{"getAppRestorePolicy",args[1],args[2],args[3]});
@@ -939,7 +979,27 @@ public class HiddenApiUtil {
                 }
                 NativeFileClient.run("restoreInternalClearQuiet".equals(args[0]) ? "internal-tree-clear-quiet" : "internal-tree-clear",target,policy[0],args[3],args[2]);
             } else {
-                if (args.length != 6) throw new IllegalArgumentException("restoreInternalPermissions USER PACKAGE UID OLD_UID TARGET");
+                if (args.length != 6 && args.length != 7)
+                    throw new IllegalArgumentException("restoreInternalPermissions USER PACKAGE UID OLD_UID TARGET [SOURCE_PREFIX]");
+                String source = args.length == 7 ? args[6] : null;
+                if (source != null) {
+                    java.io.File evidence = new java.io.File(source);
+                    String parent = evidence.getParent();
+                    if (parent == null || !(parent.equals(System.getenv("SPEEDBACKUP_RUN_TMPDIR"))
+                            || parent.equals(System.getenv("SPEED_DEBUG_RUN_DIR")))
+                            || !evidence.getName().matches("restore_source_[0-9]+_[0-9]+")
+                            || !"auto".equals(args[4])) {
+                        throw new IllegalArgumentException("internal restore evidence path mismatch");
+                    }
+                    android.system.StructStat st = android.system.Os.lstat(parent);
+                    if (!android.system.OsConstants.S_ISDIR(st.st_mode) || st.st_uid != 0 || (st.st_mode & 0022) != 0)
+                        throw new IllegalArgumentException("internal restore evidence directory is not private");
+                    for (String ext : new String[]{".manifest", ".source", ".verify"}) {
+                        android.system.StructStat fact = android.system.Os.lstat(source + ext);
+                        if (!android.system.OsConstants.S_ISREG(fact.st_mode) || fact.st_uid != 0 || fact.st_nlink != 1)
+                            throw new IllegalArgumentException("internal restore evidence file mismatch");
+                    }
+                }
                 String[] policy=appRestorePolicy(new String[]{"getAppRestorePolicy",args[1],args[2]});
                 if (!policy[0].equals(args[3])) throw new IllegalStateException("live UID changed");
                 String suffix="/"+Integer.parseInt(args[1])+"/"+args[2];
@@ -953,7 +1013,9 @@ public class HiddenApiUtil {
                         throw new IllegalArgumentException("internal root is not a directory");
                     previous=Integer.toString(st.st_uid);
                 }
-                NativeFileClient.run("app-permissions",policy[0],previous,args[5],policy[1]);
+                if (source == null) NativeFileClient.run("app-permissions",policy[0],previous,args[5],policy[1]);
+                else NativeFileClient.run("app-permissions-verify",policy[0],previous,args[5],policy[1],source,
+                        Integer.toString(android.os.Build.VERSION.SDK_INT));
                 if (autoOwner) DaemonOutput.current().println(previous);
             }
         } catch (Exception e) {
@@ -2176,7 +2238,7 @@ public class HiddenApiUtil {
         int pid = parseIntArg(args, 3, -1);
         int timeoutMs = parseIntArg(args, 4, 1500);
         String owner = args != null && args.length > 5 ? argAt(args, 5) : "manual";
-        String out = CgroupFreezeUtil.start(userId, pkg, pid, timeoutMs, owner);
+        String out = CgroupFreezeUtil.start(userId, pkg, pid, timeoutMs, owner, "protect-writes".equals(argAt(args, 6)));
         DaemonOutput.current().print(out);
         System.exit(OperationResult.exitCode(out, "cgroup-start"));
     }
@@ -2241,7 +2303,7 @@ public class HiddenApiUtil {
         int pid = parseIntArg(args, 3, -1);
         int timeoutMs = parseIntArg(args, 4, 1500);
         String owner = args != null && args.length > 5 ? argAt(args, 5) : "daemon";
-        String out = CgroupFreezeUtil.start(userId, pkg, pid, timeoutMs, owner);
+        String out = CgroupFreezeUtil.start(userId, pkg, pid, timeoutMs, owner, "protect-writes".equals(argAt(args, 6)));
         return new DaemonRunResult(OperationResult.exitCode(out, "cgroup-start"), out);
     }
 
@@ -2984,6 +3046,29 @@ public class HiddenApiUtil {
     private static DaemonRunResult storageMediaFactsDaemonCommand(String[] args) {
         try { return new DaemonRunResult(0, storageMediaFactsOutput(parseIntArg(args, 1, 0))); }
         catch (Throwable t) { return new DaemonRunResult(1, "STORAGE_MEDIA_FACTS_FAILED\t" + sanitizeMachineValue(t.getClass().getName()) + "\n"); }
+    }
+
+    private static String restoreFrameworkFactsOutput(String[] args) {
+        StringBuilder out = new StringBuilder("#schema\tspeedbackup.restore_framework_facts.v1\n");
+        int userId = parseIntArg(args, 1, -1);
+        if (userId < 0) return out.toString();
+        appendRestoreFacts(out, "default_role_facts", () -> defaultRoleFactsOutput(userId));
+        appendRestoreFacts(out, "storage_media_facts", () -> storageMediaFactsOutput(userId));
+        appendRestoreFacts(out, "storage_volume_facts", () -> AppInventoryUtil.storageVolumeFactsOutput(userId, argAt(args, 2)));
+        appendRestoreFacts(out, "home_ime_launcher_facts", () -> AppInventoryUtil.homeImeLauncherFactsOutput(userId, true));
+        return out.toString();
+    }
+
+    private static void appendRestoreFacts(StringBuilder out, String section, java.util.concurrent.Callable<String> query) {
+        try {
+            String report = query.call();
+            out.append("#section\t").append(section).append('\n').append(report);
+            if (!report.endsWith("\n")) out.append('\n');
+        } catch (Exception | LinkageError unavailable) {
+            // One unavailable framework fact must not suppress the other sections.
+            out.append("#section\t").append(section).append('\n')
+                    .append("#error\t").append(unavailable.getClass().getSimpleName()).append('\n');
+        }
     }
 
     private static int parseIntArg(String[] args, int index, int fallback) {

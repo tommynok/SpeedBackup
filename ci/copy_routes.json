@@ -83,14 +83,6 @@
     },
     {
       "file": "tools/tools.sh",
-      "context": "upload_summary",
-      "line": "if mkdir -p \"${_saved%/*}\" && cp -f \"$_metadata_file\" \"$_saved\"; then",
-      "count": 1,
-      "category": "retained-existing",
-      "reason": "Existing v925 retained copy in upload_summary; this inventory freezes the migration baseline. Destination changes require renewed FUSE and failure-semantics review."
-    },
-    {
-      "file": "tools/tools.sh",
       "context": "_remote_webdav_classified_snapshot_store",
       "line": "cp -f \"$_src\" \"$_dst\" 2>>${SPEED_DEBUG_ERR_LOG:-/dev/null} || return 1",
       "count": 1,
@@ -219,14 +211,6 @@
     },
     {
       "file": "tools/tools.sh",
-      "context": "_appdetails_bundle_publish_nonstream",
-      "line": "cp -f \"$TMPDIR/.nonstream_metadata_saved/$_rel\" \"$_tmp\" || return 1",
-      "count": 1,
-      "category": "private-copy",
-      "reason": "Runtime working/debug copy in _appdetails_bundle_publish_nonstream; retain cp semantics. If its destination is moved to public shared storage, review and use generated-file publication where applicable."
-    },
-    {
-      "file": "tools/tools.sh",
       "context": "_appdetails_bundle_seed_remote_json_cache",
       "line": "[[ -n ${SPEED_DEBUG_RUN_DIR:-} && -d ${SPEED_DEBUG_RUN_DIR:-} && -s $_stats ]] && cp -f \"$_stats\" \"$SPEED_DEBUG_RUN_DIR/appdetails_seed_index.stats\" 2>/dev/null || true",
       "count": 1,
@@ -344,38 +328,6 @@
       "count": 1,
       "category": "private-copy",
       "reason": "Runtime working/debug copy in _restore_package_compare_build; retain cp semantics. If its destination is moved to public shared storage, review and use generated-file publication where applicable."
-    },
-    {
-      "file": "tools/tools.sh",
-      "context": "_restore_framework_facts_prefetch",
-      "line": "[[ -d ${SPEED_DEBUG_RUN_DIR:-} ]] && cp -f \"$_out\" \"$SPEED_DEBUG_RUN_DIR/default_role_facts.tsv\" 2>/dev/null || true",
-      "count": 1,
-      "category": "private-copy",
-      "reason": "Runtime working/debug copy in _restore_framework_facts_prefetch; retain cp semantics. If its destination is moved to public shared storage, review and use generated-file publication where applicable."
-    },
-    {
-      "file": "tools/tools.sh",
-      "context": "_restore_framework_facts_prefetch",
-      "line": "[[ -d ${SPEED_DEBUG_RUN_DIR:-} ]] && cp -f \"$_out\" \"$SPEED_DEBUG_RUN_DIR/storage_media_facts.tsv\" 2>/dev/null || true",
-      "count": 1,
-      "category": "private-copy",
-      "reason": "Runtime working/debug copy in _restore_framework_facts_prefetch; retain cp semantics. If its destination is moved to public shared storage, review and use generated-file publication where applicable."
-    },
-    {
-      "file": "tools/tools.sh",
-      "context": "_restore_framework_facts_prefetch",
-      "line": "[[ -d ${SPEED_DEBUG_RUN_DIR:-} ]] && cp -f \"$_out\" \"$SPEED_DEBUG_RUN_DIR/storage_volume_facts.tsv\" 2>/dev/null || true",
-      "count": 1,
-      "category": "private-copy",
-      "reason": "Runtime working/debug copy in _restore_framework_facts_prefetch; retain cp semantics. If its destination is moved to public shared storage, review and use generated-file publication where applicable."
-    },
-    {
-      "file": "tools/tools.sh",
-      "context": "_restore_framework_facts_prefetch",
-      "line": "[[ -d ${SPEED_DEBUG_RUN_DIR:-} ]] && cp -f \"$_out\" \"$SPEED_DEBUG_RUN_DIR/home_ime_launcher_facts.tsv\" 2>/dev/null || true",
-      "count": 1,
-      "category": "private-copy",
-      "reason": "Runtime working/debug copy in _restore_framework_facts_prefetch; retain cp semantics. If its destination is moved to public shared storage, review and use generated-file publication where applicable."
     },
     {
       "file": "tools/tools.sh",
@@ -504,22 +456,6 @@
       "count": 1,
       "category": "private-copy",
       "reason": "Runtime working/debug copy in prepare_dir_size_map; retain cp semantics. If its destination is moved to public shared storage, review and use generated-file publication where applicable."
-    },
-    {
-      "file": "tools/tools.sh",
-      "context": "_get_remote_appdetails",
-      "line": "cp \"$_cache_file\" \"$_out\" 2>>${SPEED_DEBUG_ERR_LOG:-/dev/null}",
-      "count": 1,
-      "category": "retained-existing",
-      "reason": "Existing v925 retained copy in _get_remote_appdetails; this inventory freezes the migration baseline. Destination changes require renewed FUSE and failure-semantics review."
-    },
-    {
-      "file": "tools/tools.sh",
-      "context": "_get_remote_appdetails",
-      "line": "cp \"$_cache/$_name.json\" \"$_out\" 2>>${SPEED_DEBUG_ERR_LOG:-/dev/null}",
-      "count": 1,
-      "category": "retained-existing",
-      "reason": "Existing v925 retained copy in _get_remote_appdetails; this inventory freezes the migration baseline. Destination changes require renewed FUSE and failure-semantics review."
     },
     {
       "file": "tools/tools.sh",
@@ -1067,14 +1003,6 @@
     },
     {
       "file": "tools/tools.sh",
-      "context": "_current_upload_metadata_snapshot",
-      "line": "mkdir -p \"${_saved%/*}\" && cp -f \"$_file\" \"$_saved\" || return 1",
-      "count": 1,
-      "category": "private-copy",
-      "reason": "Snapshot only selected application metadata into the per-operation reset private TMPDIR/.nonstream_metadata_saved tree before upload can remove local files. The snapshot is a private input to the later audited bundle merge, not a public generated-file replacement; cp preserves the original JSON bytes."
-    },
-    {
-      "file": "tools/tools.sh",
       "context": "_selection_prepare",
       "line": "cp \"$_list\" \"$SPEEDBACKUP_SELECTION_REPORT/old\" || { _selection_report_cleanup; _selection_receipt_cleanup; return 65; }",
       "count": 2,
@@ -1120,6 +1048,38 @@
       "count": 1,
       "category": "private-copy",
       "reason": "Copy the query receipt from the operation temporary file into the private per-run diagnostic directory before cleanup. The prefix is chosen only by the four fixed package/UID status wrappers; stage and package names are sanitized. This consolidates their existing best-effort diagnostic copies and never publishes a backup payload or public configuration."
+    },
+    {
+      "file": "tools/tools.sh",
+      "context": "_stage_nonstream_metadata",
+      "line": "cp -f \"$_file\" \"$_saved\" || return 1",
+      "count": 1,
+      "category": "fresh-stage",
+      "reason": "Copy this App’s standalone metadata into the private non-streaming staging tree if no prior consolidated entry is available to merge; only the finished bundle is published."
+    },
+    {
+      "file": "tools/tools.sh",
+      "context": "_restore_framework_facts_prefetch",
+      "line": "[[ ! -d ${SPEED_DEBUG_RUN_DIR:-} ]] || cp -f \"$_file\" \"$SPEED_DEBUG_RUN_DIR/$_section.tsv\" 2>/dev/null || true",
+      "count": 1,
+      "category": "private-copy",
+      "reason": "Preserve each validated Java framework facts section under its name in the private per-run diagnostic directory before the transport staging directory is released."
+    },
+    {
+      "file": "tools/tools.sh",
+      "context": "_get_remote_appdetails",
+      "line": "cp \"$_cache_file\" \"$_out\" 2>>${SPEED_DEBUG_ERR_LOG:-/dev/null} || return 1",
+      "count": 1,
+      "category": "private-copy",
+      "reason": "Copy a validated consolidated-index cache entry into the caller’s private comparison slot; the caller must stop on copy failure before using or remembering that slot."
+    },
+    {
+      "file": "tools/tools.sh",
+      "context": "_backup_resume_remote_check",
+      "line": "cp -f \"$_OP_RESUME_METADATA\" \"$_target\" || return 1",
+      "count": 1,
+      "category": "fresh-stage",
+      "reason": "Copy the verified resume metadata into the private per-run non-streaming collection directory; the destination is an unpublished seed for the concentrated bundle that is verified and published separately."
     }
   ]
 }

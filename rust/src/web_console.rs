@@ -88,12 +88,22 @@ fn rebind_origin(exe:&Path,peer:u32,start:&str,detached:bool)->Option<String>{
 }
 fn private(p:&Path)->io::Result<()> {
     let m=fs::symlink_metadata(p)?;
-    if !m.is_dir()||m.uid()!=0||m.mode()&0o777!=0o700||p.canonicalize()?!=p{return Err(err("console private directory"));}Ok(())
+    if !m.is_dir()||m.uid()!=0||m.mode()&0o777!=0o700||!speedbackup_native_rs::host_identity(&p)?{return Err(err("console private directory"));}Ok(())
 }
 pub(super) fn detached_menu()->bool {
     std::env::var("SPEEDBACKUP_CONSOLE_DIR").is_ok_and(|dir|rpc_at(Path::new(&dir),"VIEW_STATUS",64).is_ok_and(|v|v=="FAILED"))
 }
-pub(super) fn managed()->bool{std::env::var("SPEEDBACKUP_CONSOLE_DIR").ok().is_some_and(|p|p.starts_with(&format!("{}/",base_path()))&&private(Path::new(&p)).is_ok())}
+pub(super) fn managed() -> bool {
+    std::env::var_os("SPEEDBACKUP_CONSOLE_DIR").is_some_and(|value| {
+        let dir = Path::new(&value);
+        let base = Path::new(base_path());
+        // The supervisor canonicalizes its directory before exporting it.
+        // Accept Android's owner-user alias while retaining private-dir validation.
+        dir.ancestors().skip(1).any(|parent|
+            speedbackup_native_rs::host_resolved_matches(base, parent))
+            && private(dir).is_ok()
+    })
+}
 fn language_lock(dir:&Path)->io::Result<File> {
     private(dir)?;
     let file=OpenOptions::new().read(true).write(true).create(true).mode(0o600).custom_flags(speedbackup_native_rs::O_NOFOLLOW_NATIVE).open(dir.join("language-lock"))?;
@@ -155,7 +165,7 @@ impl Ui {
     // cancellation and worker completion always remain able to show the console.
     fn returning(&self)->bool{self.handoff.is_some_and(|deadline|deadline>Instant::now())}
 }
-struct Output { bytes:VecDeque<u8>,end:u64,rc:Option<i32>,progress:String,revision:u64,stop_status:String,history_failed:bool,operation_outcome:String,failure:Option<(u8,String)>,result_notes:Vec<String>,restore_receipt:String,tracker:console_progress::ConsoleProgress }
+struct Output { bytes:VecDeque<u8>,end:u64,rc:Option<i32>,progress:String,revision:u64,stop_status:String,history_failed:bool,operation_outcome:String,backup_restore_active:bool,failure:Option<(u8,String)>,result_notes:Vec<String>,restore_receipt:String,tracker:console_progress::ConsoleProgress }
 enum ServerEvent { Connection(UiStream), Changed }
 struct Shared {dir:PathBuf,terminal_nonhost:bool,guard:Mutex<(bool,bool)>,guard_wake:Condvar,view:Mutex<&'static str>,view_wake:Condvar,history_view:Mutex<Option<u64>>,history:Option<File>,output:Mutex<Output>,wake:Condvar,ui_signal:mpsc::SyncSender<()>,server_signal:mpsc::SyncSender<ServerEvent>,ui:Mutex<Ui>,worker:Mutex<Option<String>>,stopping:std::sync::atomic::AtomicBool}
 fn append(s:&Shared,bytes:&[u8]){let mut o=s.output.lock().unwrap();if !o.history_failed {if let Some(file)=&s.history{if file.write_all_at(bytes,o.end).is_err(){o.history_failed=true;}}}o.end+=bytes.len() as u64;o.bytes.extend(bytes);let n=o.bytes.len().saturating_sub(CAP);o.bytes.drain(..n);o.tracker.ingest_bytes(bytes,console_progress::proc_uptime_secs());s.wake.notify_all();}
@@ -292,7 +302,11 @@ fn control_request(c:&mut UnixStream,state:Arc<Shared>,icons:mpsc::SyncSender<(S
         let mut text=String::new();if (&mut *c).take(32769).read_to_string(&mut text).is_err()||text.len()>32768{return;}
         let f:Vec<_>=text.trim_end_matches('\n').split('\t').collect();let mut answer="OK".to_string();
         match f.as_slice(){
-            ["RESULT","begin"]=>{let mut o=state.output.lock().unwrap();o.operation_outcome.clear();o.failure=None;o.result_notes.clear();o.restore_receipt.clear();o.tracker.reset();o.revision+=1;state.wake.notify_all();}
+            ["RESULT","begin",kind @ ..] if matches!(kind, [] | ["backup"] | ["restore"]) => {
+                let mut o=state.output.lock().unwrap();
+                o.backup_restore_active=!kind.is_empty();
+                o.operation_outcome.clear();o.failure=None;o.result_notes.clear();o.restore_receipt.clear();o.progress.clear();o.tracker.reset();o.revision+=1;state.wake.notify_all();
+            }
             ["RESULT", "note", detail] if !detail.is_empty() && valid_failure_detail(detail) => {
                 let mut o = state.output.lock().unwrap();
                 if o.result_notes.len() < 8 && !o.result_notes.iter().any(|note| note == detail) {
@@ -509,7 +523,8 @@ fn http(mut stream:UiStream,state:Arc<Shared>,host:String,token:String){
         let telemetry=o.tracker.snapshot_json(console_progress::proc_uptime_secs(),include_icon);
         let (failure_rc, detail) = o.failure.as_ref().map_or((0, ""), |(rc, text)| (*rc, text.as_str()));
         let icon_tail=from>cursor && state.history.as_ref().and_then(|f|inside_overlay_icon(f,from).ok()).unwrap_or(true);
-        let revision=o.revision;let body=format!("{{\"iconTail\":{icon_tail},\"failureCode\":{failure_rc},\"failureDetail\":{},\"resultNotes\":{},\"operationOutcome\":{},\"rebootReceipt\":{},\"modal\":{},\"stopStatus\":{},\"revision\":{revision},\"pending\":{},\"from\":{from},\"next\":{},\"data\":{},\"progress\":{},\"telemetry\":{telemetry},\"rc\":{}}}",json(detail),json(&o.result_notes.join("\n")),json(&o.operation_outcome),json(&receipt),json(&modal),json(&o.stop_status),json(&pending),from+bytes.len()as u64,json(&b64(&bytes)),json(&o.progress),o.rc.map(|r|r.to_string()).unwrap_or_else(||"null".into()));drop(o);let _=respond_output(&mut stream,&body);
+        let backup_restore_active=o.backup_restore_active&&o.rc.is_none()&&o.operation_outcome.is_empty()&&pending.is_empty();
+        let revision=o.revision;let body=format!("{{\"backupRestoreActive\":{backup_restore_active},\"iconTail\":{icon_tail},\"failureCode\":{failure_rc},\"failureDetail\":{},\"resultNotes\":{},\"operationOutcome\":{},\"rebootReceipt\":{},\"modal\":{},\"stopStatus\":{},\"revision\":{revision},\"pending\":{},\"from\":{from},\"next\":{},\"data\":{},\"progress\":{},\"telemetry\":{telemetry},\"rc\":{}}}",json(detail),json(&o.result_notes.join("\n")),json(&o.operation_outcome),json(&receipt),json(&modal),json(&o.stop_status),json(&pending),from+bytes.len()as u64,json(&b64(&bytes)),json(&o.progress),o.rc.map(|r|r.to_string()).unwrap_or_else(||"null".into()));drop(o);let _=respond_output(&mut stream,&body);
     }else if req.method=="POST"&&req.path=="/api/reboot"{
         let mut o=state.output.lock().unwrap();let u=state.ui.lock().unwrap();
         if !take_restore_reboot(&mut o,&u,state.stopping.load(std::sync::atomic::Ordering::SeqCst),&req.body){let _=respond(&mut stream,"409 Conflict","text/plain","恢復結果已更新或尚未完成收尾，未重啟手機。");return;}
@@ -531,7 +546,7 @@ fn http(mut stream:UiStream,state:Arc<Shared>,host:String,token:String){
         }
     }else if req.method=="POST"&&req.path=="/api/continue"{
         let mut o=state.output.lock().unwrap();let mut u=state.ui.lock().unwrap();
-        if !state.stopping.load(std::sync::atomic::Ordering::SeqCst)&&u.held&&u.page.as_ref().is_some_and(|p|p.0==req.body){u.held=false;o.operation_outcome.clear();o.failure=None;o.result_notes.clear();o.restore_receipt.clear();u.revision+=1;o.revision+=1;state.wake.notify_all();drop(u);drop(o);let _=respond(&mut stream,"200 OK","text/plain","OK");}
+        if !state.stopping.load(std::sync::atomic::Ordering::SeqCst)&&u.held&&u.page.as_ref().is_some_and(|p|p.0==req.body){u.held=false;o.backup_restore_active=false;o.operation_outcome.clear();o.failure=None;o.result_notes.clear();o.restore_receipt.clear();u.revision+=1;o.revision+=1;state.wake.notify_all();drop(u);drop(o);let _=respond(&mut stream,"200 OK","text/plain","OK");}
         else{let _=respond(&mut stream,"409 Conflict","text/plain","操作畫面已更新，請重試。");}
     }else if req.method=="POST"&&req.path=="/api/stop"&&req.body=="stop-current-job"{
         let expected=state.worker.lock().unwrap().clone();
@@ -540,7 +555,17 @@ fn http(mut stream:UiStream,state:Arc<Shared>,host:String,token:String){
         {let mut o=state.output.lock().unwrap();o.stop_status="stopping".into();o.revision+=1;let mut u=state.ui.lock().unwrap();u.revision+=1;state.wake.notify_all();}
         let st=state.clone();std::thread::spawn(move||{
             append(&st,"正在停止目前工作，等待正常收尾；逾時才會強制終止。\n".as_bytes());
-            let rc=super::super::restore_safety::lock_cancel(&[speedbackup_native_rs::host_path!("/.backup_lock").into(),expected],Duration::from_secs(20));
+            let mut rc=super::super::restore_safety::cancel_owned(&[speedbackup_native_rs::host_path!("/.backup_lock").into(),expected.clone()],Duration::from_secs(20),|pid|{
+                let live=st.worker.lock().unwrap();
+                if live.as_ref()!=Some(&expected){return Err(io::ErrorKind::PermissionDenied.into());}
+                if unsafe{speedbackup_native_rs::kill(-(pid as i32),2)}!=0{return Err(io::Error::last_os_error());}
+                Ok(())
+            });
+            if rc==11 {
+                ui_event("console-stop","pidfd=ENOSYS mode=owned-session");
+                let (out,_)=st.wake.wait_timeout_while(st.output.lock().unwrap(),Duration::from_secs(20),|o|o.rc.is_none()).unwrap();
+                rc=if out.rc==Some(130){0}else{1};
+            }
             ui_event("console-stop-result",&format!("rc={rc}"));
             let (status,message)=match rc{0=>("graceful","工作已正常中斷並退出；收尾結果請查看日誌。\n"),10=>("forced","正常停止逾時，已強制終止；下次啟動會進行中斷清理。\n"),_=>("failed","停止未完成或無法核對工作身分，請查看日誌；可重試停止。\n")};
             append(&st,message.as_bytes());
@@ -636,7 +661,7 @@ fn service(dir:&Path,entry:&Path,args:&[String])->io::Result<i32>{
     let history=OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).custom_flags(speedbackup_native_rs::O_NOFOLLOW_NATIVE).open(archive)?;
     let (ui_signal,ui_events)=mpsc::sync_channel(1);
     let (server_signal,server_events)=mpsc::sync_channel(16);
-    let state=Arc::new(Shared{dir:dir.to_path_buf(),terminal_nonhost,guard:Mutex::new((true,true)),guard_wake:Condvar::new(),view:Mutex::new("PENDING"),view_wake:Condvar::new(),history_view:Mutex::new(None),history:Some(history),output:Mutex::new(Output{bytes:VecDeque::new(),end:0,rc:None,progress:String::new(),revision:0,stop_status:String::new(),history_failed:false,operation_outcome:String::new(),failure:None,result_notes:Vec::new(),restore_receipt:String::new(),tracker:console_progress::ConsoleProgress::default()}),wake:Condvar::new(),ui_signal,server_signal,ui:Mutex::new(Ui{page:None,modal:false,revision:0,reopen:0,attached:true,stop:false,held:false,seen_page:false,last_output:0,handoff:None,notification_reopen:None,ready_reopen:None}),worker:Mutex::new(None),stopping:std::sync::atomic::AtomicBool::new(false)});
+    let state=Arc::new(Shared{dir:dir.to_path_buf(),terminal_nonhost,guard:Mutex::new((true,true)),guard_wake:Condvar::new(),view:Mutex::new("PENDING"),view_wake:Condvar::new(),history_view:Mutex::new(None),history:Some(history),output:Mutex::new(Output{bytes:VecDeque::new(),end:0,rc:None,progress:String::new(),revision:0,stop_status:String::new(),history_failed:false,operation_outcome:String::new(),backup_restore_active:false,failure:None,result_notes:Vec::new(),restore_receipt:String::new(),tracker:console_progress::ConsoleProgress::default()}),wake:Condvar::new(),ui_signal,server_signal,ui:Mutex::new(Ui{page:None,modal:false,revision:0,reopen:0,attached:true,stop:false,held:false,seen_page:false,last_output:0,handoff:None,notification_reopen:None,ready_reopen:None}),worker:Mutex::new(None),stopping:std::sync::atomic::AtomicBool::new(false)});
     if scheduled {state.ui.lock().unwrap().attached=false;}
     let (itx,irx)=mpsc::sync_channel(2);let st=state.clone();std::thread::spawn(move||control(listener,st,itx));
     let st=state.clone();let (ui_done_tx,ui_done)=mpsc::sync_channel(1);let ui_thread=std::thread::spawn(move||{ui_worker(st,url,irx,ui_events,origin_prep);let _=ui_done_tx.send(());});
@@ -650,6 +675,15 @@ fn service(dir:&Path,entry:&Path,args:&[String])->io::Result<i32>{
         Ok(())=>{},Err(e) if e.kind()==io::ErrorKind::NotFound=>{},Err(e)=>return Err(e),
     }
     let mut cmd=Command::new("/system/bin/sh");cmd.arg(entry).args(args).env("SPEEDBACKUP_NATIVE_EXE",std::env::current_exe()?).env("SPEEDBACKUP_DEBUG_SESSION",&debug_session).env("SPEEDBACKUP_CONSOLE_DIR",dir).env("SPEEDBACKUP_WEB_PROGRESS_FIFO",&progress).env("SPEEDBACKUP_CONSOLE_OWNER",&owner).stdin(Stdio::null()).stdout(out.try_clone()?).stderr(out);
+    // Isolate only the persistent cleanup helpers on kernels without pidfds.
+    cmd.env_remove("SPEEDBACKUP_HELPER_SETSID");
+    match speedbackup_native_rs::pidfd_open(std::process::id() as i32) {
+        Ok(fd)=>drop(unsafe{File::from_raw_fd(fd)}),
+        Err(e) if e.raw_os_error()==Some(38) && Path::new("/system/bin/setsid").is_file()=>{
+            cmd.env("SPEEDBACKUP_HELPER_SETSID","/system/bin/setsid");
+        }
+        _=>{}
+    }
     unsafe{cmd.pre_exec(||{
         unsafe extern "C"{fn signal(sig:i32,handler:usize)->usize;}
         if signal(2,0)==usize::MAX{return Err(io::Error::last_os_error());}
@@ -661,8 +695,30 @@ fn service(dir:&Path,entry:&Path,args:&[String])->io::Result<i32>{
     }
     let guard_marker=dir.join("guard-active");let cleanup_lock=lock.try_clone()?;
     let schedule_id=std::env::var("SPEEDBACKUP_SCHEDULE_ID").ok();
-    let st=state.clone();std::thread::spawn(move||{let rc=child.wait().map(|s|s.code().unwrap_or_else(||128+s.signal().unwrap_or(1))).unwrap_or(1);if let Some(id)=schedule_id {super::super::schedule::finish(&id,rc);}
-    if read_done.recv_timeout(Duration::from_secs(2)).is_ok(){let _=read_thread.join();}if owns_session_files(&st.dir,&cleanup_lock).unwrap_or(false){let _=fs::remove_file(&guard_marker);}let clean_exit={let mut o=st.output.lock().unwrap();o.rc=Some(rc);st.wake.notify_all();rc==0&&o.operation_outcome=="clean-exit"};let mut u=st.ui.lock().unwrap();u.page=None;u.modal=false;if clean_exit{u.stop=true;}u.revision+=1;drop(u);st.sync_guard();let _=st.ui_signal.try_send(());let _=st.server_signal.try_send(ServerEvent::Changed);});
+    let st=state.clone();std::thread::spawn(move||{
+        // Keep this direct child unreaped until its identity has been revoked.
+        // Even an exit concurrent with SIGINT cannot recycle the PID.
+        loop {
+            extern "C" {fn waitid(kind:i32,id:u32,info:*mut std::ffi::c_void,options:i32)->i32;}
+            const P_PID:i32=1;
+            const WEXITED:i32=4;
+            const WNOWAIT:i32=0x01000000;
+            let mut info=std::mem::MaybeUninit::<[u64;16]>::uninit();
+            if unsafe{waitid(P_PID,child.id(),info.as_mut_ptr().cast(),WEXITED|WNOWAIT)}==0
+                ||io::Error::last_os_error().kind()!=io::ErrorKind::Interrupted {break;}
+        }
+        *st.worker.lock().unwrap()=None;
+        let rc=child.wait().map(|s|s.code().unwrap_or_else(||128+s.signal().unwrap_or(1))).unwrap_or(1);if let Some(id)=schedule_id {super::super::schedule::finish(&id,rc);}
+        if read_done.recv_timeout(Duration::from_secs(2)).is_ok(){let _=read_thread.join();}
+        if owns_session_files(&st.dir,&cleanup_lock).unwrap_or(false){let _=fs::remove_file(&guard_marker);}
+        if rc!=0 {
+            // Keep the real terminal result in the same archived log as stdout and stderr.
+            append(&st,format!("\n\x1b[38;5;197m工作退出碼：{rc}\x1b[0m\n").as_bytes());
+        }
+        let clean_exit={let mut o=st.output.lock().unwrap();o.rc=Some(rc);st.wake.notify_all();rc==0&&o.operation_outcome=="clean-exit"};
+        let mut u=st.ui.lock().unwrap();u.page=None;u.modal=false;if clean_exit{u.stop=true;}u.revision+=1;drop(u);
+        st.sync_guard();let _=st.ui_signal.try_send(());let _=st.server_signal.try_send(ServerEvent::Changed);
+    });
     if let Err(e)=fs::write(dir.join("ready"),format!("{}\n",std::process::id())){eprintln!("CONSOLE_READY_WRITE {e}; worker remains active");}
     let _crash_monitor=crash_prep.join().ok().flatten();
     let accepts=state.server_signal.clone();
@@ -781,6 +837,19 @@ fn recovery_retired(dir:&Path)->io::Result<bool>{
     if !m.is_file()||m.uid()!=0||m.nlink()!=1||m.mode()&0o077!=0{return Err(err("console lock identity"));}
     if unsafe{flock(lock.as_raw_fd(),2|4)}==0{return Ok(true);}
     let e=io::Error::last_os_error();if e.kind()==io::ErrorKind::WouldBlock{Ok(false)}else{Err(e)}
+}
+// One console endpoint owns exactly one child for its entire lifetime.
+// Authenticate the root peer before rechecking the lease, then pin that
+// endpoint through the existing recovery flow. Never retry another session.
+pub(crate) fn stop_supervised(verify:impl FnOnce(u32)->io::Result<()>)->io::Result<()> {
+    let dir=Path::new(base_path()).join("active");
+    let url=recovery_session(&dir)?;
+    let id=recovery_id(&url);
+    if id.len()!=64{return Err(err("invalid recovery endpoint"));}
+    let peer=ui_connect(&format!("sb-ui-{id}"))?;
+    verify(root_peer(&peer).ok_or_else(||err("console peer"))?)?;
+    drop(peer);
+    recovery_confirm(&dir,id)
 }
 fn recovery_confirm(dir:&Path,expected:&str)->io::Result<()> {recovery_confirm_with_timeout(dir,expected,Duration::from_secs(35))}
 fn recovery_confirm_with_timeout(dir:&Path,expected:&str,timeout:Duration)->io::Result<()> {
@@ -933,9 +1002,9 @@ fn start_inner(entry:&Path,args:&[String])->io::Result<i32>{
     if legacy.exists(){private(legacy)?;caller_diagnostics(legacy)?;if reconnect(legacy)?{return Ok(0);}}
     let root=Path::new(speedbackup_native_rs::host_path!("/.speedbackup"));
     if !root.exists(){use std::os::unix::fs::DirBuilderExt;fs::DirBuilder::new().mode(0o711).create(root)?;}
-    let root_file=OpenOptions::new().read(true).custom_flags(speedbackup_native_rs::O_NOFOLLOW_NATIVE | speedbackup_native_rs::O_DIRECTORY_NATIVE).open(root)?;
+    let root_file=OpenOptions::new().read(true).custom_flags(speedbackup_native_rs::O_NOFOLLOW_NATIVE | speedbackup_native_rs::O_DIRECTORY_NATIVE).open(root).map_err(|e|speedbackup_native_rs::host_identity_error(root,None,&format!("runtime root open: {e}")))?;
     let m=root_file.metadata()?;
-    if !m.is_dir()||m.uid()!=0||root.canonicalize()?!=root{return Err(err("runtime root identity"));}
+    speedbackup_native_rs::check_runtime_root(root,&m,false)?;
     if m.mode()&0o777!=0o711 {use std::os::unix::fs::PermissionsExt;root_file.set_permissions(fs::Permissions::from_mode(0o711))?;}
     let base=Path::new(base_path());if !base.exists(){use std::os::unix::fs::DirBuilderExt;fs::DirBuilder::new().mode(0o700).create(base)?;}private(base)?;
     // One active job across entries, matching the existing global backup lock.
@@ -966,7 +1035,7 @@ fn report_console_failure(outcome: &str, rc: &str, detail: &str) -> io::Result<i
 }
 pub(super) fn run(args:&[String])->i32{let result=match args{[mode,tail @ ..]if mode=="recover"=>recovery(tail),[mode]if mode=="view-status"=>{if managed(){rpc_at(Path::new(&std::env::var("SPEEDBACKUP_CONSOLE_DIR").unwrap()),"VIEW_STATUS",64).map(|status|{println!("{status}");0})}else{Err(err("console unavailable"))}},[mode,event,detail] if mode=="result" && event=="note" && valid_failure_detail(detail) => {
     if managed() {rpc_at(Path::new(&std::env::var("SPEEDBACKUP_CONSOLE_DIR").unwrap()),&format!("RESULT\tnote\t{detail}"),128).map(|_|0)} else {Ok(0)}
-},[mode,event,rc,detail] if mode=="result"&&matches!(event.as_str(),"failed"|"partial"|"failure-exit")=>report_console_failure(event,rc,detail),[mode,event]if mode=="result"&&matches!(event.as_str(),"begin"|"ssaid-changed"|"success"|"partial"|"failed"|"cancelled"|"clean-exit")=>{if managed(){rpc_at(Path::new(&std::env::var("SPEEDBACKUP_CONSOLE_DIR").unwrap()),&format!("RESULT\t{event}"),128).map(|_|0)}else{Ok(0)}},[mode,entry,tail @ ..]if mode=="start"=>start(Path::new(entry),tail),[mode,dir,entry,tail @ ..]if mode=="service"=>service(Path::new(dir),Path::new(entry),tail),_=>Err(err("console arguments"))};match result{Ok(rc)=>rc,Err(e)=>{ui_error("console",&e.to_string());65}}}
+},[mode,event,rc,detail] if mode=="result"&&matches!(event.as_str(),"failed"|"partial"|"failure-exit")=>report_console_failure(event,rc,detail),[mode,event,kind] if mode=="result"&&event=="begin"&&matches!(kind.as_str(),"backup"|"restore")=>{if managed(){rpc_at(Path::new(&std::env::var("SPEEDBACKUP_CONSOLE_DIR").unwrap()),&format!("RESULT\tbegin\t{kind}"),128).map(|_|0)}else{Ok(0)}},[mode,event]if mode=="result"&&matches!(event.as_str(),"begin"|"ssaid-changed"|"success"|"partial"|"failed"|"cancelled"|"clean-exit")=>{if managed(){rpc_at(Path::new(&std::env::var("SPEEDBACKUP_CONSOLE_DIR").unwrap()),&format!("RESULT\t{event}"),128).map(|_|0)}else{Ok(0)}},[mode,entry,tail @ ..]if mode=="start"=>start(Path::new(entry),tail),[mode,dir,entry,tail @ ..]if mode=="service"=>service(Path::new(dir),Path::new(entry),tail),_=>Err(err("console arguments"))};match result{Ok(rc)=>rc,Err(e)=>{ui_error("console",&e.to_string());65}}}
 
 #[cfg(test)]
 mod notification_tests {
@@ -1017,8 +1086,15 @@ mod notification_tests {
         {let mut u=s.ui.lock().unwrap();u.held=true;u.page=Some(("page".into(),"url".into()));}
         assert!(post(&s,"continue","page").contains("200 OK"));
         assert!(post(&s,"reboot",&id).contains("409 Conflict"));
-        rpc(&s,"RESULT\tssaid-changed");rpc(&s,"RESULT\tbegin");s.output.lock().unwrap().rc=Some(0);
-        assert!(s.output.lock().unwrap().restore_receipt.is_empty());
+        rpc(&s,"RESULT\tssaid-changed");
+        s.output.lock().unwrap().progress = "previous operation".into();
+        assert_eq!(rpc(&s, "RESULT\tbegin"), "OK");
+        {
+            let mut output = s.output.lock().unwrap();
+            output.rc = Some(0);
+            assert!(output.restore_receipt.is_empty());
+            assert!(output.progress.is_empty());
+        }
         assert!(post(&s,"reboot",&id).contains("409 Conflict"));
         rpc(&s,"RESULT\tssaid-changed");let id=s.output.lock().unwrap().restore_receipt.clone();
         s.output.lock().unwrap().rc=Some(1);assert!(post(&s,"reboot",&id).contains("202 Accepted"));
@@ -1121,7 +1197,7 @@ mod notification_tests {
         s.output.lock().unwrap().rc=Some(0);s.sync_guard();
         assert!(post(&s,"guard-wait","0").contains("\"active\":false"));
     }
-    fn state()->Arc<Shared>{let (ui_signal,_)=mpsc::sync_channel(1);let (server_signal,_)=mpsc::sync_channel(16);Arc::new(Shared{dir:PathBuf::new(),terminal_nonhost:false,guard:Mutex::new((true,true)),guard_wake:Condvar::new(),view:Mutex::new("PENDING"),view_wake:Condvar::new(),history_view:Mutex::new(None),history:None,output:Mutex::new(Output{bytes:VecDeque::new(),end:0,rc:None,progress:String::new(),revision:0,stop_status:String::new(),history_failed:false,operation_outcome:String::new(),failure:None,result_notes:Vec::new(),restore_receipt:String::new(),tracker:console_progress::ConsoleProgress::default()}),wake:Condvar::new(),ui_signal,server_signal,ui:Mutex::new(Ui{page:None,modal:false,revision:0,reopen:0,attached:true,stop:false,held:false,seen_page:true,last_output:0,handoff:None,notification_reopen:None,ready_reopen:None}),worker:Mutex::new(None),stopping:std::sync::atomic::AtomicBool::new(false)})}
+    fn state()->Arc<Shared>{let (ui_signal,_)=mpsc::sync_channel(1);let (server_signal,_)=mpsc::sync_channel(16);Arc::new(Shared{dir:PathBuf::new(),terminal_nonhost:false,guard:Mutex::new((true,true)),guard_wake:Condvar::new(),view:Mutex::new("PENDING"),view_wake:Condvar::new(),history_view:Mutex::new(None),history:None,output:Mutex::new(Output{bytes:VecDeque::new(),end:0,rc:None,progress:String::new(),revision:0,stop_status:String::new(),history_failed:false,operation_outcome:String::new(),backup_restore_active:false,failure:None,result_notes:Vec::new(),restore_receipt:String::new(),tracker:console_progress::ConsoleProgress::default()}),wake:Condvar::new(),ui_signal,server_signal,ui:Mutex::new(Ui{page:None,modal:false,revision:0,reopen:0,attached:true,stop:false,held:false,seen_page:true,last_output:0,handoff:None,notification_reopen:None,ready_reopen:None}),worker:Mutex::new(None),stopping:std::sync::atomic::AtomicBool::new(false)})}
     fn rpc(s:&Arc<Shared>,line:&str)->String{
         let (mut a,mut b)=UnixStream::pair().unwrap();a.write_all(format!("{line}\n").as_bytes()).unwrap();a.shutdown(std::net::Shutdown::Write).unwrap();
         let(tx,_rx)=mpsc::sync_channel(2);control_request(&mut b,s.clone(),tx,0);drop(b);let mut result=String::new();a.read_to_string(&mut result).unwrap();result
@@ -1258,7 +1334,8 @@ mod notification_tests {
     #[test]
     fn explicit_progress_erase_clears_snapshot() {
         let s=state();
-        progress_snapshot(&s,"封裝約95.1% 127 MB/s");
+        progress_snapshot(&s,"解包約 20.0% 已處理約 20 MB 2 MB/s");
+        assert_eq!(s.output.lock().unwrap().tracker.speed,"2 MB/s");
         let revision=s.output.lock().unwrap().revision;
         progress_snapshot(&s,"");
         assert_eq!(s.output.lock().unwrap().revision,revision);
@@ -1266,6 +1343,8 @@ mod notification_tests {
         assert_eq!(s.output.lock().unwrap().revision,revision);
         progress_snapshot(&s,"\x1b[2K");
         assert!(s.output.lock().unwrap().progress.is_empty());
+        assert!(s.output.lock().unwrap().tracker.speed.is_empty());
+        assert!(s.output.lock().unwrap().tracker.size.is_empty());
         assert_eq!(s.output.lock().unwrap().revision,revision+1);
         progress_snapshot(&s,"封裝約1.0% 10 MB/s\x1b[K");
         assert_eq!(s.output.lock().unwrap().progress,"封裝約1.0% 10 MB/s");

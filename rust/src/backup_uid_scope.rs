@@ -636,6 +636,8 @@ struct Scope {
     last_dirty: Option<Instant>,
     ever_armed: bool,
     attempts: HashMap<String, u64>,
+    write_attempt: Option<String>,
+    write_worker: Option<File>,
 }
 struct Leaf {
     pid: i32,
@@ -900,6 +902,28 @@ pub(crate) fn poll_fds() -> Vec<DaemonPollFd> {
         fds
     })
 }
+
+fn stop_writer(worker: &File) -> io::Result<()> {
+    let rc = unsafe { syscall(SYS_PIDFD_SEND_SIGNAL as i64, worker.as_raw_fd() as i64, SIGKILL as i64, 0i64, 0i64) };
+    if rc != 0 && errno_now() != ESRCH { return Err(io::Error::last_os_error()); }
+    if pidfd_exited(worker, 200)? { Ok(()) } else { Err(io::ErrorKind::TimedOut.into()) }
+}
+
+pub(crate) fn abort_writers() -> io::Result<()> {
+    SCOPES.with(|pool| {
+        let mut result = Ok(());
+        for scope in &mut pool.borrow_mut().active {
+            if let Some(worker) = &scope.write_worker {
+                match stop_writer(worker) {
+                    Ok(()) => scope.write_worker = None,
+                    Err(e) => result = Err(e),
+                }
+            }
+        }
+        result
+    })
+}
+
 pub(crate) fn service(workers_idle: bool) -> io::Result<()> {
     let Some(c) = context() else { return Ok(()) };
     SCOPES.with(|pool| {
@@ -910,7 +934,11 @@ pub(crate) fn service(workers_idle: bool) -> io::Result<()> {
             }
             if let Some(h) = s.hold.as_mut() {
                 let mut fds = [poll_fd(&h.events, 2 | 8), poll_fd(&h.guardian, 1)];
-                if wait_ready(&mut fds, 0)? > 0 && !refresh_parent(&c, s)? && s.renew_parent {
+                let notified = wait_ready(&mut fds, 0)? > 0;
+                if notified && s.write_attempt.is_some() {
+                    note_breach(&c.root, s.user, &s.pkg)?;
+                }
+                if notified && !refresh_parent(&c, s)? && s.renew_parent {
                     // A killed app may lose its entire UID subtree. Reacquire
                     // the replacement as soon as ownership can be verified.
                     if workers_idle {
@@ -921,6 +949,12 @@ pub(crate) fn service(workers_idle: bool) -> io::Result<()> {
                 }
             } else {
                 observe_leaves(&c, s)?;
+            }
+            if let (Some(nonce), Some(worker)) = (&s.write_attempt, &s.write_worker) {
+                if s.hold.is_none() || s.attempts.get(nonce).copied() != Some(generation(&c.root, s.user, &s.pkg)?) {
+                    stop_writer(worker)?;
+                    s.write_worker = None;
+                }
             }
         }
         Ok(())
@@ -1073,7 +1107,8 @@ fn boundary(
         .iter()
         .position(|s| s.user == user && &s.pkg == pkg);
     let retry = *op == "ATTEMPT_BEGIN" && matches!(tail, [_, "retry"]);
-    let tail = if retry { &tail[..1] } else { tail };
+    let write = *op == "ATTEMPT_BEGIN" && matches!(tail, [_, "write"]);
+    let tail = if retry || write { &tail[..1] } else { tail };
     match (*op, tail) {
         ("SCOPE_BEGIN", [uid, token, mode]) => {
             let uid = uid.parse::<i32>().map_err(|_| invalid())?;
@@ -1140,6 +1175,8 @@ fn boundary(
                 exclusive: *mode == "exclusive",
                 opaque: *mode == "opaque",
                 attempts: HashMap::new(),
+                write_attempt: None,
+                write_worker: None,
                 leaves: Vec::new(),
                 renew_parent: false,
                 refresh_pending: false,
@@ -1244,6 +1281,10 @@ fn boundary(
             if token != s.token || (uid != -1 && s.uid != uid) {
                 return Err(invalid());
             }
+            if let Some(worker) = &s.write_worker {
+                stop_writer(worker)?;
+                s.write_worker = None;
+            }
             if let Some(h) = &s.hold {
                 if release_inner(&c.root, &h.lease, Some(&h.ctrl), true).is_err() {
                     block("scope_release_watch_cleanup_failed");
@@ -1260,6 +1301,21 @@ fn boundary(
                 ledger.sealed.insert((user, s.pkg.clone(), nonce));
             }
             Ok("RELEASED")
+        }
+        ("ATTEMPT_WRITER", [nonce, pid, birth]) if valid_nonce(nonce) => {
+            let s = &mut ledger.active[index.ok_or_else(invalid)?];
+            if blocked() || s.hold.is_none() || s.write_worker.is_some()
+                || s.write_attempt.as_deref() != Some(*nonce)
+                || s.attempts.get(*nonce).copied() != Some(generation(&c.root, user, pkg)?) {
+                return Err(invalid());
+            }
+            let pid: i32 = pid.parse().map_err(|_| invalid())?;
+            let birth: u64 = birth.parse().map_err(|_| invalid())?;
+            if pid <= 1 || parse_status_uid_c(pid) != 0 {
+                return Err(invalid());
+            }
+            s.write_worker = Some(identity_fd(pid, birth)?);
+            Ok("REGISTERED")
         }
         ("ATTEMPT_STATUS", [nonce]) if valid_nonce(nonce) => {
             let key = (user, (*pkg).to_owned(), (*nonce).to_owned());
@@ -1290,6 +1346,21 @@ fn boundary(
                 };
             };
             let s = &mut ledger.active[i];
+            if *op != "ATTEMPT_BEGIN" && s.write_attempt.as_deref() == Some(*nonce) {
+                if *op == "ATTEMPT_FINISH" {
+                    match &s.hold {
+                        Some(h) => {
+                            let mut watches = [poll_fd(&h.events, 2 | 8), poll_fd(&h.guardian, 1)];
+                            if wait_ready(&mut watches, 0)? > 0 {
+                                note_breach(&c.root, user, pkg)?;
+                            }
+                        }
+                        None => note_breach(&c.root, user, pkg)?,
+                    }
+                }
+                s.write_attempt = None;
+                s.write_worker = None;
+            }
             if *op == "ATTEMPT_ABORT" {
                 s.attempts.remove(*nonce);
                 return Ok("CLEAN");
@@ -1298,6 +1369,9 @@ fn boundary(
                 return Err(invalid());
             }
             if *op == "ATTEMPT_BEGIN" {
+                if write && (!s.exclusive || s.hold.is_none() || s.write_attempt.is_some()) {
+                    return Ok("UNSUPPORTED");
+                }
                 if s.attempts.contains_key(*nonce)
                     || ledger.sealed.contains(&key)
                     || s.attempts.len() + ledger.sealed.len() >= 256
@@ -1327,6 +1401,13 @@ fn boundary(
                 s.ever_armed = true;
                 s.attempts
                     .insert((*nonce).to_owned(), generation(&c.root, user, pkg)?);
+                if write {
+                    if s.hold.is_none() {
+                        s.attempts.remove(*nonce);
+                        return Ok("UNSUPPORTED");
+                    }
+                    s.write_attempt = Some((*nonce).to_owned());
+                }
                 Ok("ARMED")
             } else {
                 let clean = if busy {

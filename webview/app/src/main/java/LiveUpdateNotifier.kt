@@ -77,7 +77,7 @@ internal object LiveUpdateNotifier {
                 lastPostedSnap = snap
             }
         }
-        if (app != null && snap != null) {
+        if (Build.VERSION.SDK_INT >= 36 && app != null && snap != null) {
             postApi36(app, snap)
         }
     }

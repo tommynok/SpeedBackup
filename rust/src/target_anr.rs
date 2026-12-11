@@ -198,7 +198,7 @@ pub(super) fn collect(dir: &Path) -> io::Result<()> {
     let Some(since) = run.file_name().and_then(|n| n.to_str()).and_then(start) else {
         return Ok(());
     };
-    if !fs::symlink_metadata(dir)?.is_dir() || dir.canonicalize()? != dir {
+    if !fs::symlink_metadata(dir)?.is_dir() || !speedbackup_native_rs::host_identity(&dir)? {
         return Ok(());
     }
     let user = std::env::var("USER_ID")

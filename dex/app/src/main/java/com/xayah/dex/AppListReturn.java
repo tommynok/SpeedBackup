@@ -430,7 +430,12 @@ public final class AppListReturn {
         final java.util.Map<Integer,Integer> originals=new java.util.HashMap<>();
         HostProtection(int user){
             this.user=user;String dir=System.getenv("SPEEDBACKUP_CONSOLE_DIR");
-            marker=dir!=null&&dir.startsWith(GuardLifecycle.hostFiles("/.speedbackup/console/"))?new File(dir,"guard-active"):null;
+            File candidate=null;
+            try {
+                if(dir!=null && GuardLifecycle.hostDirectory(dir,"/.speedbackup/console/active"))
+                    candidate=new File(dir,"guard-active");
+            } catch(IOException ignored) { }
+            marker=candidate;
         }
         void tick(boolean deathEvent){
             if(marker==null||!marker.isFile()){close();return;}
@@ -473,18 +478,25 @@ public final class AppListReturn {
             identities.clear();originals.clear();
         }
     }
+    private static String originStage="bootstrap";
     private static void originServer(String[] args,Object atm) throws Exception {
+        originStage="owner";
         if(args.length!=8)throw new IllegalArgumentException("origin arguments");
         final String name=args[1],owner=args[2],identity=ownerIdentity(owner);
         if(identity==null||!name.matches("sb-web-origin-[0-9]+-[0-9]+-[0-9]+")||name.length()>96)throw new IllegalArgumentException("origin owner");
+        originStage="foreground";
         List<?> list=tasks(atm);if(list.isEmpty()||!unlocked())throw new IllegalStateException("origin absent");
         Task original=new Task(list.get(0));
         if((Build.VERSION.SDK_INT>=30&&original.token==null)||(PACKAGE.equals(original.top.getPackageName())&&!ownLauncher(original))||original.windowing!=1||
             !args[3].equals(String.valueOf(original.id))||!args[4].equals(String.valueOf(original.user))||!args[5].equals(String.valueOf(original.display))||
             !args[6].equals(original.base.flattenToString())||!args[7].equals(original.top.flattenToString()))throw new IllegalStateException("origin changed before capture");
+        originStage="ancestor";
         checkAncestor(owner,original);
+        originStage="socket";
         try(LocalServerSocket server=UiSocketLabel.bind(name,original.user)){
+            originStage="context";
             HiddenApiHelper.initializeContext();
+            originStage="watch";
             final int guardUser=original.user;
             final AtomicInteger trustedHostUid=new AtomicInteger(-1);
             final java.util.concurrent.Semaphore hostEvents=new java.util.concurrent.Semaphore(0);
@@ -582,7 +594,11 @@ public final class AppListReturn {
             String.valueOf(expected.id),String.valueOf(expected.user),String.valueOf(expected.display),expected.base.flattenToString(),expected.top.flattenToString())
             .redirectInput(new File("/dev/null")).redirectError(new File("/dev/null")).start();
         FutureTask<String> ready=new FutureTask<>(()->boundedLine(process.getInputStream()));Thread reader=new Thread(ready,"origin-ready");reader.setDaemon(true);reader.start();
-        try{if(!"ORIGIN_READY".equals(ready.get(12,TimeUnit.SECONDS))||!"OK".equals(originCommand(name,identity,"PROBE")))throw new IOException("origin startup");}
+        try{
+            String result=ready.get(12,TimeUnit.SECONDS);
+            if(!"ORIGIN_READY".equals(result))throw new IOException("origin startup "+(result.matches("ORIGIN_FAILED [A-Za-z0-9_.$: -]{1,140}")?result:"invalid handshake"));
+            if(!"OK".equals(originCommand(name,identity,"PROBE")))throw new IOException("origin probe rejected");
+        }
         catch(Exception failure){process.destroyForcibly();throw failure;}
         finally{process.getInputStream().close();}
     }
@@ -700,7 +716,16 @@ public final class AppListReturn {
                     String blocked=awaitOriginScreen(owner,identity);
                     if(blocked!=null){System.out.println(blocked);System.exit(65);return;}
                     List<?> current=tasks(atm);if(current.isEmpty())throw new IllegalStateException("terminal absent");
-                    ensureOrigin(name,owner,identity,new Task(current.get(0)));
+                    Task expected=new Task(current.get(0));
+                    try { ensureOrigin(name,owner,identity,expected); }
+                    catch(IOException unavailable) {
+                        // A transient foreground transition must never switch the captured task.
+                        if(!String.valueOf(unavailable.getMessage()).startsWith("origin startup ORIGIN_FAILED foreground:")
+                                || !ownLauncher(expected) || !identity.equals(ownerIdentity(owner))
+                                || invokerBlock(owner,identity)!=null || screenBlock()!=null)throw unavailable;
+                        System.err.println("ORIGIN_RETRY "+unavailable.getMessage());
+                        ensureOrigin(name,owner,identity,expected);
+                    }
                     blocked=invokerBlock(owner,identity);
                     if(blocked==null)blocked=screenBlock();
                     if(blocked!=null){System.out.println(blocked);System.exit(65);return;}
@@ -800,8 +825,12 @@ public final class AppListReturn {
             // handoff can later resume its existing task through the app icon.
             extras.putBoolean("desktopOrigin",scoped && isLauncherComponent(origin));
             if(consoleUrl!=null){extras.putString("consoleUrl",consoleUrl);extras.putString("guardSocket",originName);
-                try{extras.putParcelable("workResumeTap",NotificationUtil.workResumeTap(HiddenApiHelper.getContext(),origin.user));}
-                catch(Exception unavailable){System.err.println("HOST_RESUME_TAP "+unavailable.getClass().getSimpleName());}}
+                // Pie's work notification can use the host's existing same-UID resume intent.
+                if(Build.VERSION.SDK_INT>=29){
+                    try{extras.putParcelable("workResumeTap",NotificationUtil.workResumeTap(HiddenApiHelper.getContext(),origin.user));}
+                    catch(Exception unavailable){System.err.println("HOST_RESUME_TAP "+unavailable.getClass().getSimpleName());}
+                }
+            }
             extras.putString("uiLanguage",System.getenv("SPEEDBACKUP_UI_LANGUAGE"));
             intent.putExtras(extras);
             boolean permissionSetup=consoleUrl!=null&&Build.VERSION.SDK_INT>=33;
@@ -897,6 +926,19 @@ public final class AppListReturn {
                 else System.out.println("SKIP_CLOSE_FAILED");
             }else if(command.get()==3){if(scoped)originCommand(originName,identity,"AFTER_CLOSE");else restoreAfterExternalClose(atm,origin,PACKAGE);System.out.println("WINDOW_CLOSED");}
             System.out.flush();System.exit(0);
-        }catch(Throwable e){System.err.println("WEBVIEW_RETURN_UNAVAILABLE "+e.getClass().getSimpleName()+": "+e.getMessage());System.out.println("SKIP_UNAVAILABLE");System.out.flush();System.exit(65);}
+        }catch(Throwable e){
+            if(args.length>0 && "--origin".equals(args[0])){
+                Throwable cause=e;
+                for(int i=0;i<5 && cause.getCause()!=null;i++)cause=cause.getCause();
+                String detail=originStage+":"+cause.getClass().getSimpleName();
+                if(cause instanceof android.system.ErrnoException)detail+=":errno"+((android.system.ErrnoException)cause).errno;
+                if(cause.getStackTrace().length>0){
+                    StackTraceElement frame=cause.getStackTrace()[0];
+                    detail+=":"+frame.getMethodName()+":"+frame.getLineNumber();
+                }
+                System.out.println("ORIGIN_FAILED "+detail.replaceAll("[^A-Za-z0-9_.$: -]","_").substring(0,Math.min(140,detail.length())));
+                System.out.flush();System.exit(65);return;
+            }
+            System.err.println("WEBVIEW_RETURN_UNAVAILABLE "+e.getClass().getSimpleName()+": "+e.getMessage());System.out.println("SKIP_UNAVAILABLE");System.out.flush();System.exit(65);}
     }
 }

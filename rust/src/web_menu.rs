@@ -1009,7 +1009,7 @@ fn serve_menu(args:&[String])->io::Result<i32> {
     let parent=input.parent().ok_or_else(||err("menu parent"))?;
     let dir=OpenOptions::new().read(true).custom_flags(speedbackup_native_rs::O_NOFOLLOW_NATIVE|speedbackup_native_rs::O_DIRECTORY_NATIVE).open(parent)?;
     let meta=dir.metadata()?;
-    if meta.uid()!=0 || meta.mode()&0o777!=0o700 || parent.canonicalize()?!=parent {return Err(err("private menu directory required"));}
+    if meta.uid()!=0 || meta.mode()&0o777!=0o700 || !speedbackup_native_rs::host_identity(&parent)? {return Err(err("private menu directory required"));}
     let input_meta=fs::symlink_metadata(input)?;
     let menu=Menu::parse(&read(input)?.0)?;
     let remote_prepare_cancel = menu.preparing && selection_flow::flow() == "remote" && std::env::var("SPEEDBACKUP_LOCAL_CANCEL_ACK").as_deref() == Ok("1");

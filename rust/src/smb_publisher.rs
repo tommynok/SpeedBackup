@@ -77,7 +77,7 @@ fn kill(s: &State) {
 }
 fn directory(p: &Path) -> io::Result<()> {
     let m = fs::symlink_metadata(p)?;
-    if !m.is_dir() || m.uid() != 0 || m.mode() & 0o777 != 0o700 || fs::canonicalize(p)? != p {
+    if !m.is_dir() || m.uid() != 0 || m.mode() & 0o777 != 0o700 || !speedbackup_native_rs::host_identity(&p)? {
         return Err(bad("private directory required"));
     }
     Ok(())
@@ -192,7 +192,7 @@ fn fingerprint(p: &str, auth: bool) -> io::Result<String> {
         if !m.is_file()
             || m.uid() != 0
             || (auth && m.mode() & 0o077 != 0)
-            || fs::canonicalize(path)? != path
+            || !speedbackup_native_rs::host_identity(&path)?
         {
             return Err(bad("config file rejected"));
         }
