@@ -128,8 +128,9 @@ internal class NativeRussianTranslator(context: Context) {
     }
 
     private fun translateLine(line: String, cc: CCHelper, isLog: Boolean, depth: Int): String {
-        if (line.isEmpty() || !hasCjk(line)) return line
+        if (line.isEmpty()) return line
         exact[line]?.let { return it }
+        if (!hasCjk(line)) return line
 
         var start = 0
         while (start < line.length && line[start].isWhitespace()) start++
@@ -160,8 +161,9 @@ internal class NativeRussianTranslator(context: Context) {
     }
 
     fun translate(value: String, cc: CCHelper, isLog: Boolean = false): String {
-        if (value.isEmpty() || !hasCjk(value)) return value
+        if (value.isEmpty()) return value
         exact[value]?.let { return it }
+        if (!hasCjk(value)) return value
         if (value.indexOf('\n') < 0) {
             return translateLine(value, cc, isLog, 0)
         }

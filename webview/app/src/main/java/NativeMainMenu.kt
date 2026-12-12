@@ -499,10 +499,11 @@ internal fun validateNativeMenu(menu:JSONObject?) {
                                 }
                             }
                         }
+                        val tileBg=if(material)androidx.compose.material3.MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha=.55f) else controlInk.copy(alpha=.05f)
                         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween){
                             entries.forEachIndexed{index,item->
                                 val state=item.optString("state")
-                                if(index>0)Box(Modifier.width(1.dp).fillMaxHeight().padding(vertical=6.dp).background(controlInk.copy(alpha=.10f)))
+                                if(index>0)Box(Modifier.padding(horizontal=2.dp).width(1.dp).fillMaxHeight().padding(vertical=6.dp).background(controlInk.copy(alpha=.10f)))
                                 val action=if(index==0)Modifier.combinedClickable(enabled=connection.optBoolean("modeSwitch")||state!="local",onLongClickLabel=NativeLanguage.text(ctx,"選擇備份位置"),onLongClick=if(connection.optBoolean("modeSwitch"))({send("long",connection.getString("id"));Unit})else null,onClick={send("click",connection.getString("id"))}) else Modifier
                                 val colAlign=when{
                                     entries.size<=1 -> Alignment.Start
@@ -510,7 +511,10 @@ internal fun validateNativeMenu(menu:JSONObject?) {
                                     index==entries.lastIndex -> Alignment.End
                                     else -> Alignment.CenterHorizontally
                                 }
-                                Column(Modifier.then(action).heightIn(min=44.dp),verticalArrangement=Arrangement.Center,horizontalAlignment=colAlign){
+                                val pillShape=androidx.compose.foundation.shape.RoundedCornerShape(10.dp)
+                                val itemMod=if(index==0) Modifier.clip(pillShape).background(tileBg).border(1.dp,controlInk.copy(alpha=.08f),pillShape).then(action).heightIn(min=44.dp).padding(horizontal=8.dp,vertical=6.dp)
+                                    else Modifier.heightIn(min=44.dp)
+                                Column(itemMod,verticalArrangement=Arrangement.Center,horizontalAlignment=colAlign){
                                     BasicText(NativeLanguage.text(ctx,item.getString("title")),style=style(12).copy(color=secondaryInk),maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                                     val dotColor=when(state){
                                         "ready","local" -> Color(0xFF10B981)

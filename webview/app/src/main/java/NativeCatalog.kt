@@ -28,7 +28,7 @@ internal class NativeCatalog(context:Context) {
         override fun removeEldestEntry(eldest:MutableMap.MutableEntry<String,String>?):Boolean=size>512
     }
     fun text(value:String,locale:String):String {
-        if(!hasCjk(value))return value
+        if(locale!="ru" && !hasCjk(value))return value
         val prefix=when(locale){"ru"->"R:";"zh-Hans"->"S:";else->"T:"}
         val key=prefix+value
         if(value.length<=2048)synchronized(translations){translations[key]?.let{return it}}
