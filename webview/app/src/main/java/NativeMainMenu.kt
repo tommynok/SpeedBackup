@@ -82,7 +82,7 @@ import top.yukonga.miuix.kmp.icon.extended.Close2
 internal data class NativeUiStyle(val titleSize:Int,val titleWeight:FontWeight,val buttonRadius:Int)
 internal val nativeListSideMargin=12.dp
 internal fun nativeHeaderInset(material:Boolean)=if(material)16.dp else top.yukonga.miuix.kmp.basic.TopAppBarDefaults.TitlePadding-nativeListSideMargin
-internal fun nativeUiStyle()=NativeUiStyle(32,FontWeight.Normal,24)
+internal fun nativeUiStyle()=NativeUiStyle(27,FontWeight.Normal,24)
 
 private val nativePageRevision=java.util.concurrent.atomic.AtomicLong()
 private fun JSONArray.objects()=(0 until length()).map { getJSONObject(it) }
@@ -1331,7 +1331,7 @@ internal fun validateNativeMenu(menu:JSONObject?) {
                     val labelShadow=if(edge.alpha>0f)Shadow(edge,Offset(0f,with(density){1.dp.toPx()}),with(density){1.5.dp.toPx()}) else null
                     BasicText(
                         tab.getString("label"),
-                        style=TextStyle(color=ink,shadow=labelShadow,fontSize=(11*scale).sp,lineHeight=(14*scale).sp,fontWeight=FontWeight.Medium),
+                        style=TextStyle(color=ink,shadow=labelShadow,fontSize=(10*scale).sp,lineHeight=(13*scale).sp,fontWeight=FontWeight.Medium),
                         maxLines=1, softWrap=false, overflow=androidx.compose.ui.text.style.TextOverflow.Visible
                     )
                 } }

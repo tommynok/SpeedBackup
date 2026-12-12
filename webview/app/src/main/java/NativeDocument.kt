@@ -683,7 +683,7 @@ internal fun consolePrefetchEdge(direction:Int,before:Long,after:Long,viewport:I
                     val back=screen.getJSONArray("footer").nodes().firstOrNull()
                     if(back!=null)NativeBackButton(back.getString("label"),style.text){send("click",back.getString("id"))}
                 }
-                BasicText(screen.getString("title"),Modifier.semantics{heading()},style=style.text(32).copy(fontWeight=nativeUiStyle().titleWeight))
+                BasicText(screen.getString("title"),Modifier.semantics{heading()},style=style.text(nativeUiStyle().titleSize).copy(fontWeight=nativeUiStyle().titleWeight))
                 screen.optString("subtitle").takeIf{it.isNotBlank()}?.let{
                     BasicText(it,style=style.text(15).copy(color=style.muted))
                 }
@@ -1363,8 +1363,8 @@ private val transferPercentage=Regex("^(.*?)([0-9]+(?:\\.[0-9]+)?%)$")
         }
         val displayApp=when{
             outcomeTitleStr.isNotEmpty()->outcomeTitleStr
-            rawAppName.isNotEmpty()->rawAppName
-            jobTitle.isNotEmpty()->jobTitle
+            rawAppName.isNotEmpty()->if(pkgName.isEmpty()||itemKind !in setOf("app","restore_app")) NativeLanguage.text(context,rawAppName) else rawAppName
+            jobTitle.isNotEmpty()->NativeLanguage.text(context,jobTitle)
             else->cleanPhase
         }
         val displayStep=when{

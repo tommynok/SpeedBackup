@@ -671,10 +671,12 @@ class TaskOverlayService : Service() {
             else -> 0xFF38BDF8.toInt()
         }
 
+        val displayAppName = if (s.packageName.isEmpty() || s.itemKind !in setOf("app", "restore_app")) t(s.appName) else s.appName
+
         if (!expanded) {
             pillRing.setProgress(pct / 100f, accent)
             pillIcon.setContent(appBitmap, s.itemKind, compact = true)
-            pillApp.text = s.appName
+            pillApp.text = displayAppName
             pillCount.text = s.countText.ifEmpty { "$pct%" }
             pillSpeed.text = s.speedText
             pillSpeed.setTextColor(accent)
@@ -693,7 +695,7 @@ class TaskOverlayService : Service() {
         if (cardMode.background !== cardModeBg) cardMode.background = cardModeBg
         cardPct.text = "$pct%"
         cardIcon.setContent(appBitmap, s.itemKind, compact = false)
-        cardApp.text = s.appName
+        cardApp.text = displayAppName
         cardStep.text = s.stepText
         cardBar.setProgress(pct / 100f, s.isError)
         cardSpeedVal.text = s.speedText
