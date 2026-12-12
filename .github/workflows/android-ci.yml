@@ -3,8 +3,12 @@ name: Android checks and build
 on:
   push:
     branches: [master]
+    paths-ignore:
+      - '**.md'
   pull_request:
     branches: [master]
+    paths-ignore:
+      - '**.md'
   workflow_dispatch:
 
 permissions:
@@ -56,6 +60,7 @@ jobs:
   android-build:
     name: Android arm64 Dex and Rust
     needs: source-checks
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[build]'))
     runs-on: windows-2022
     timeout-minutes: 45
     defaults:
