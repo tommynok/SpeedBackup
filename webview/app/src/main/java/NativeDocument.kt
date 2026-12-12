@@ -764,37 +764,37 @@ internal fun consolePrefetchEdge(direction:Int,before:Long,after:Long,viewport:I
             Box(Modifier.fillMaxWidth().then(footerScrim).padding(start=16.dp,end=16.dp,bottom=data.optDouble("bottom",20.0).coerceIn(0.0,160.0).dp,top=10.dp)){
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(999.dp)).background(dockBg)
                     .border(1.dp,dockBorder,RoundedCornerShape(999.dp))
-                    .padding(start=14.dp,end=10.dp,top=8.dp,bottom=8.dp),
-                    verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                    .padding(start=12.dp,end=8.dp,top=8.dp,bottom=8.dp),
+                    verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
                     Column(
                         Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
                             .then(if(appFilterId.isNotEmpty())Modifier.clickable(role=Role.Button){send("value",appFilterId,if(onlySelectedApps)"all" else "yes")} else Modifier)
-                            .padding(horizontal=6.dp,vertical=4.dp),
+                            .padding(horizontal=4.dp,vertical=4.dp),
                         verticalArrangement=Arrangement.spacedBy(2.dp)
                     ){
                         Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
                             if(titleLine.isNotEmpty())BasicText(titleLine,Modifier.weight(1f,fill=false),style=surfaceFooter.text(13,true).copy(color=if(onlySelectedApps)style.accent else surfaceFooter.text,fontFeatureSettings="tnum"),maxLines=1,overflow=TextOverflow.Ellipsis)
                             if(appFilterNode!=null){
-                                Box(Modifier.clip(RoundedCornerShape(999.dp)).background(if(onlySelectedApps)primaryBg else style.accent.copy(alpha=.14f)).padding(horizontal=7.dp,vertical=2.dp)){
-                                    BasicText(NativeLanguage.text(dockCtx,if(onlySelectedApps)"已選 ▴" else "已選 ▾"),style=surfaceFooter.text(10,true).copy(color=if(onlySelectedApps)primaryFg else style.accent),maxLines=1)
+                                Box(Modifier.clip(RoundedCornerShape(999.dp)).background(if(onlySelectedApps)primaryBg else style.accent.copy(alpha=.14f)).padding(horizontal=8.dp,vertical=2.dp)){
+                                    BasicText(NativeLanguage.text(dockCtx,if(onlySelectedApps)"已選 ▴" else "已選 ▾"),style=surfaceFooter.text(11,true).copy(color=if(onlySelectedApps)primaryFg else style.accent),maxLines=1)
                                 }
                             }
                         }
-                        if(dockSubDisplay.isNotEmpty())BasicText(dockSubDisplay,style=surfaceFooter.text(11).copy(color=if(onlySelectedApps)style.accent else surfaceFooter.muted,fontFeatureSettings="tnum"),maxLines=1,overflow=TextOverflow.Ellipsis)
+                        if(dockSubDisplay.isNotEmpty())BasicText(dockSubDisplay,style=surfaceFooter.text(12).copy(color=if(onlySelectedApps)style.accent else surfaceFooter.muted,fontFeatureSettings="tnum"),maxLines=2,overflow=TextOverflow.Ellipsis)
                     }
                     if(cancelBtn!=null){
                         val cancelEnabled=!cancelBtn.optBoolean("disabled")
                         Box(Modifier.clip(RoundedCornerShape(999.dp))
                             .background(surfaceFooter.text.copy(alpha=.08f))
                             .clickable(enabled=cancelEnabled,role=Role.Button){send("click",cancelBtn.getString("id"),"")}
-                            .padding(horizontal=14.dp,vertical=10.dp),contentAlignment=Alignment.Center){
+                            .padding(horizontal=12.dp,vertical=10.dp),contentAlignment=Alignment.Center){
                             BasicText(cancelBtn.getString("label"),style=surfaceFooter.text(13,true).copy(color=surfaceFooter.text.copy(alpha=if(cancelEnabled).85f else .4f)),maxLines=1)
                         }
                     }
                     Box(Modifier.clip(RoundedCornerShape(999.dp))
                         .background(primaryBg.copy(alpha=if(primaryEnabled)1f else .4f))
                         .clickable(enabled=primaryEnabled,role=Role.Button){send("click",primaryBtn.getString("id"),"")}
-                        .padding(horizontal=18.dp,vertical=10.dp),contentAlignment=Alignment.Center){
+                        .padding(horizontal=14.dp,vertical=10.dp),contentAlignment=Alignment.Center){
                         BasicText(primaryLabel,style=surfaceFooter.text(13,true).copy(color=primaryFg.copy(alpha=if(primaryEnabled)1f else .7f)),maxLines=1)
                     }
                 }
@@ -1035,8 +1035,8 @@ internal fun consolePrefetchEdge(direction:Int,before:Long,after:Long,viewport:I
                         focusedBorderColor=s.accent,unfocusedBorderColor=fieldStyle.text.copy(alpha=if(!s.grouped&&!s.inDialog).10f else .22f),
                         cursorColor=s.accent
                     ),
-                    textStyle=materialScaled(androidx.compose.material3.MaterialTheme.typography.bodyLarge).copy(color=fieldStyle.text),
-                    placeholder={androidx.compose.material3.Text(n.optString("placeholder"),style=materialScaled(androidx.compose.material3.MaterialTheme.typography.bodyLarge).copy(color=fieldStyle.muted))},
+                    textStyle=materialScaled(if(isSearch)androidx.compose.material3.MaterialTheme.typography.bodyMedium else androidx.compose.material3.MaterialTheme.typography.bodyLarge).copy(color=fieldStyle.text),
+                    placeholder={androidx.compose.material3.Text(n.optString("placeholder"),maxLines=if(isSearch)1 else Int.MAX_VALUE,overflow=TextOverflow.Ellipsis,style=materialScaled(if(isSearch)androidx.compose.material3.MaterialTheme.typography.bodyMedium else androidx.compose.material3.MaterialTheme.typography.bodyLarge).copy(color=fieldStyle.muted))},
                     keyboardOptions=KeyboardOptions(autoCorrectEnabled=false,keyboardType=if(n.optBoolean("password"))KeyboardType.Password else KeyboardType.Text),
                     visualTransformation=if(n.optBoolean("password"))PasswordVisualTransformation() else VisualTransformation.None,
                     modifier=Modifier.fillMaxWidth().semantics {
