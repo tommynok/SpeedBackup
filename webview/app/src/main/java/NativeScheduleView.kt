@@ -203,7 +203,8 @@ internal fun NativeScheduleView(
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 BasicText(
                                     if (enabled) "${t("每天")} $time" else t("排程已停用"),
-                                    style = ts(22, true).copy(fontFeatureSettings = "tnum"),
+                                    Modifier.weight(1f, fill = false),
+                                    style = ts(20, true).copy(fontFeatureSettings = "tnum"),
                                 )
                                 val (pillBg, pillFg, pillText) = when {
                                     daemonRunning -> Triple(greenColor.copy(alpha = 0.16f), greenColor, "● ${t("監聽運行中")}")
@@ -216,7 +217,7 @@ internal fun NativeScheduleView(
                                         .background(pillBg)
                                         .padding(horizontal = 8.dp, vertical = 3.dp)
                                 ) {
-                                    BasicText(pillText, style = ts(11, true).copy(color = pillFg))
+                                    BasicText(pillText, style = ts(11, true).copy(color = pillFg), maxLines = 1, softWrap = false)
                                 }
                             }
                             val condSummary = if (enabled) {
@@ -298,7 +299,7 @@ internal fun NativeScheduleView(
                                     .padding(horizontal = 14.dp, vertical = 10.dp)
                             ) {
                                 BasicText(
-                                    "$prefix「$actionName」${t("以套用變更")}",
+                                    if (NativeLanguage.get() == "ru") "$prefix «$actionName» ${t("以套用變更")}" else "$prefix「$actionName」${t("以套用變更")}",
                                     style = ts(13, true).copy(color = amberColor),
                                 )
                             }
@@ -460,7 +461,7 @@ internal fun NativeScheduleView(
                 }
                 val importSub = when {
                     !hasMainList -> t("尚未建立一般備份清單")
-                    mainListCount > 0 -> "${t("直接複製一般備份的清單")}（${t("已選")} $mainListCount ${t("個應用")}）${t("與附加資料")}"
+                    mainListCount > 0 -> if (NativeLanguage.get() == "ru") "${t("直接複製一般備份的清單")} (${t("已選").lowercase()} $mainListCount ${t("個應用")}) ${t("與附加資料")}" else "${t("直接複製一般備份的清單")}（${t("已選")} $mainListCount ${t("個應用")}）${t("與附加資料")}"
                     else -> t("一般備份清單目前尚未勾選應用，點擊仍可複製設定")
                 }
                 NativeComponentCard(uiStyle, cardColor, controlInk, backdrop = backdrop, miuixRadius = cardRadius) {
@@ -478,7 +479,7 @@ internal fun NativeScheduleView(
                             }
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    BasicText(t("選擇排程備份清單"), style = ts(16, true))
+                                    BasicText(t("選擇排程備份清單"), Modifier.weight(1f, fill = false), style = ts(16, true))
                                     if (unsavedList) {
                                         Box(
                                             Modifier
@@ -486,7 +487,7 @@ internal fun NativeScheduleView(
                                                 .background(amberColor.copy(alpha = 0.16f))
                                                 .padding(horizontal = 7.dp, vertical = 2.dp)
                                         ) {
-                                            BasicText(t("未儲存"), style = ts(11, true).copy(color = amberColor))
+                                            BasicText(t("未儲存"), style = ts(11, true).copy(color = amberColor), maxLines = 1, softWrap = false)
                                         }
                                     }
                                 }
