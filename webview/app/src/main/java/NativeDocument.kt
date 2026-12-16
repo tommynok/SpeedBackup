@@ -769,8 +769,8 @@ internal fun consolePrefetchEdge(direction:Int,before:Long,after:Long,viewport:I
                     if(titleLine.isNotEmpty()||dockSubDisplay.isNotEmpty()||appFilterNode!=null){
                         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
                             Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(1.dp)){
-                                if(titleLine.isNotEmpty())BasicText(titleLine,style=surfaceFooter.text(13,true).copy(color=if(onlySelectedApps)style.accent else surfaceFooter.text,fontFeatureSettings="tnum"),maxLines=1,overflow=TextOverflow.Ellipsis)
-                                if(dockSubDisplay.isNotEmpty())BasicText(dockSubDisplay,style=surfaceFooter.text(12).copy(color=if(onlySelectedApps)style.accent else surfaceFooter.muted,fontFeatureSettings="tnum"),maxLines=1,overflow=TextOverflow.Ellipsis)
+                                if(titleLine.isNotEmpty())BasicText(titleLine,style=surfaceFooter.text(14,true).copy(color=if(onlySelectedApps)style.accent else surfaceFooter.text,fontFeatureSettings="tnum"),maxLines=1,overflow=TextOverflow.Ellipsis)
+                                if(dockSubDisplay.isNotEmpty())BasicText(dockSubDisplay,style=surfaceFooter.text(12).copy(color=if(onlySelectedApps)style.accent else surfaceFooter.muted,fontFeatureSettings="tnum"),maxLines=2,overflow=TextOverflow.Ellipsis)
                             }
                             if(appFilterNode!=null){
                                 Box(Modifier.clip(RoundedCornerShape(999.dp))
