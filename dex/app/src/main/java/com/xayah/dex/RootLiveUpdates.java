@@ -253,7 +253,7 @@ public final class RootLiveUpdates {
         }
         catch (Exception | LinkageError e) { System.err.println("LIVE_UPDATE frame "+e.getClass().getSimpleName()); }
     }
-    private boolean promoted, simplified, english, viaHost, posted;
+    private boolean promoted, simplified, english, russian, viaHost, posted;
     private Icon itemIcon;
     private Bitmap itemBitmap, deliveredIcon;
     private String savedImage = "";
@@ -298,6 +298,7 @@ public final class RootLiveUpdates {
         if(language==null||language.isEmpty())language=AppLocale.language();
         if(language==null||language.isEmpty())language=System.getenv("SCRIPT_LANG");
         english="en".equalsIgnoreCase(language);
+        russian="ru".equalsIgnoreCase(language);
         watchOwner(options.getBinder("owner"));
         return true;
     }
@@ -408,10 +409,11 @@ public final class RootLiveUpdates {
         String liveLanguage=AppLocale.language();
         if(liveLanguage!=null) {
             english="en".equals(liveLanguage);
+            russian="ru".equals(liveLanguage);
             simplified="zh-Hans".equals(liveLanguage);
         }
-        String title=english?(restore?"Restore":"Backup"):(restore?(simplified?"恢复":"還原"):(simplified?"备份":"備份"));
-        if(stopping)title=english?"Stopping":(simplified?"正在停止":"正在停止");
+        String title=russian?(restore?"Восстановление":"Бэкап"):english?(restore?"Restore":"Backup"):(restore?(simplified?"恢复":"還原"):(simplified?"备份":"備份"));
+        if(stopping)title=russian?"Остановка":english?"Stopping":(simplified?"正在停止":"正在停止");
         String app=text(d,"app"),count=text(d,"count"),speed=text(d,"speed");
         if(!app.isEmpty())title+=" · "+app;
         StringBuilder body=new StringBuilder();
@@ -419,7 +421,7 @@ public final class RootLiveUpdates {
         if(!speed.isEmpty()){if(body.length()>0)body.append(" · ");body.append(speed);}
         int eta=d.optInt("etaSec",0);
         if(eta>0){if(body.length()>0)body.append(" · ");body.append(String.format(Locale.ROOT,"%02d:%02d",eta/60,eta%60));}
-        if(body.length()==0)body.append(english?"Processing":(simplified?"正在处理":"正在處理"));
+        if(body.length()==0)body.append(russian?"Выполняется":english?"Processing":(simplified?"正在处理":"正在處理"));
         Notification.Builder b=new Notification.Builder(host,"task-live-updates-v1")
             .setContentIntent(tap).setSmallIcon(small).setColor(accent)
             .setContentTitle(title).setContentText(body.toString()).setOngoing(true)
@@ -428,7 +430,7 @@ public final class RootLiveUpdates {
         if(!count.isEmpty())sub.append(count);
         if(remote){
             if(sub.length()>0)sub.append(" · ");
-            sub.append(english?"Remote":(simplified?"远程":"遠端"));
+            sub.append(russian?"Сервер":english?"Remote":(simplified?"远程":"遠端"));
         }
         if(sub.length()>0)b.setSubText(sub.toString());
         if(itemIcon!=null)b.setLargeIcon(itemIcon);

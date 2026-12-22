@@ -538,6 +538,7 @@ pub fn language(text: &str, lang: &str) -> io::Result<String> {
         "zh-Hant" => "0",
         "zh-Hans" => "1",
         "en" => "en",
+        "ru" => "ru",
         "auto" => "",
         _ => return Err(err("invalid language")),
     };

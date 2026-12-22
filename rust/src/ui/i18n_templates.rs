@@ -1,13 +1,13 @@
 // Display only. Match fixed separators, never interpret captured paths or app
 // names as format strings. Exact translations and ASCII bypass this function.
-fn render_template(line: &str) -> Option<String> {
+fn render_template_with(line: &str, patterns: &[(char, &[&str], &[(&str, usize)])]) -> Option<String> {
     if line.len() > 8192 {
         return None;
     }
     let first = line.chars().next()?;
     for key in [first, '\0'] {
-        let start = EN_PATTERNS.partition_point(|(c, _, _)| *c < key);
-        for &(initial, parts, output) in &EN_PATTERNS[start..] {
+        let start = patterns.partition_point(|(c, _, _)| *c < key);
+        for &(initial, parts, output) in &patterns[start..] {
             if initial != key {
                 break;
             }
@@ -43,4 +43,12 @@ fn render_template(line: &str) -> Option<String> {
         }
     }
     None
+}
+
+fn render_template(line: &str) -> Option<String> {
+    render_template_with(line, EN_PATTERNS)
+}
+
+fn render_template_ru(line: &str) -> Option<String> {
+    render_template_with(line, RU_PATTERNS)
 }

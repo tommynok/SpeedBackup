@@ -18,12 +18,14 @@ internal class NativeCatalog(context:Context) {
         buildMap(obj.length()) { for(k in obj.keys()) put(k, obj.optString(k)) }
     }.getOrDefault(emptyMap())
     private val enTable by lazy { loadI18nMap("i18n/en.json") }
+    private val ruTable by lazy { loadI18nMap("i18n/ru.json") }
     private val zhCnOverrides by lazy { loadI18nMap("i18n/zh-CN.json") }
     // Compatibility for backend-supplied labels. Local controls use stable IDs.
     private fun metadataAliases(labels:Map<String,String>):Map<String,String> = buildMap {
         for((label,key) in labels) {
             put(label,key);put(language.s2t(label),key);put(language.t2s(label),key)
             enTable[label]?.let { put(it, key) }
+            ruTable[label]?.let { put(it, key) }
         }
     }
     private val settingKeys by lazy { metadataAliases(nativeSettingIconLabels) }
@@ -38,13 +40,14 @@ internal class NativeCatalog(context:Context) {
     // Match literal separators once; captured values are never interpreted as
     // format strings. Exact labels bypass this path, as do app names and logs.
     private val slot = Regex("""\{([0-9]+)\}""")
-    private val formats by lazy {
-        enTable.entries.filter { "{0}" in it.key }
+    private fun buildFormats(table:Map<String,String>) =
+        table.entries.filter { "{0}" in it.key }
             .sortedByDescending { it.key.length }
             .map { slot.split(it.key) to it.value }
             .groupBy { it.first.first().firstOrNull() }
-    }
-    private fun formatted(line:String, segmented:Boolean=false):String? {
+    private val enFormats by lazy { buildFormats(enTable) }
+    private val ruFormats by lazy { buildFormats(ruTable) }
+    private fun formatted(line:String, formats:Map<Char?,List<Pair<List<String>,String>>>, segmented:Boolean=false):String? {
         if(line.isEmpty() || line.length>4096)return null
         fun match(list:List<Pair<List<String>,String>>?):String? {
             for((parts,output) in list.orEmpty()){
@@ -64,34 +67,34 @@ internal class NativeCatalog(context:Context) {
         }
         return match(formats[line.first()]) ?: match(formats[null])
     }
-    private fun translateEnglishLine(line:String):String {
-        enTable[line]?.let { return it }
+    private fun translateTableLine(line:String, table:Map<String,String>, formats:Map<Char?,List<Pair<List<String>,String>>>):String {
+        table[line]?.let { return it }
         if(line.all{it.code<128})return line
         if(" · " in line) {
             // A storage label can contain a literal separator before a user-supplied name.
             // Only match templates that own the separator, not arbitrary catch-all slots.
-            return formatted(line, segmented=true) ?: translateEnglishSegments(line)
+            return formatted(line, formats, segmented=true) ?: translateTableSegments(line, table, formats)
         }
-        formatted(line)?.let{return it}
+        formatted(line, formats)?.let{return it}
         // Common "<label>：<value>" / "<label>: <value>" pattern
         for(sep in listOf("：", ": ")) {
             val idx=line.indexOf(sep)
             if(idx>0) {
                 val head=line.substring(0, idx)
                 val tail=line.substring(idx + sep.length)
-                val enHead=enTable[head] ?: enTable[head + sep]
-                if(enHead!=null) {
-                    val enTail=if(tail.all{it.code<128}) tail else (enTable[tail] ?: formatted(tail) ?: translateEnglishSegments(tail))
-                    return if(enHead.endsWith(":") || enHead.endsWith(": ")) "$enHead $enTail".replace(":  ", ": ") else "$enHead: $enTail"
+                val trHead=table[head] ?: table[head + sep]
+                if(trHead!=null) {
+                    val trTail=if(tail.all{it.code<128}) tail else (table[tail] ?: formatted(tail, formats) ?: translateTableSegments(tail, table, formats))
+                    return if(trHead.endsWith(":") || trHead.endsWith(": ")) "$trHead $trTail".replace(":  ", ": ") else "$trHead: $trTail"
                 }
             }
         }
-        return translateEnglishSegments(line)
+        return translateTableSegments(line, table, formats)
     }
-    private fun translateEnglishSegments(line:String):String {
-        if(!line.contains(" · ")) return enTable[line] ?: line
+    private fun translateTableSegments(line:String, table:Map<String,String>, formats:Map<Char?,List<Pair<List<String>,String>>>):String {
+        if(!line.contains(" · ")) return table[line] ?: line
         return line.split(" · ").joinToString(" · ") { part ->
-            translateEnglishLine(part)
+            translateTableLine(part, table, formats)
         }
     }
     // These UI strings are already Traditional Chinese. Phrase conversion
@@ -110,6 +113,7 @@ internal class NativeCatalog(context:Context) {
         if (end < start || !value.endsWith(suffix)) return null
         val template = when (locale) {
             "en" -> enTable[key] ?: return null
+            "ru" -> ruTable[key] ?: return null
             "zh-Hans" -> zhCnOverrides[key] ?: language.t2s(key)
             else -> return value
         }
@@ -117,11 +121,12 @@ internal class NativeCatalog(context:Context) {
     }
     fun text(value:String,locale:String):String {
         if(value.all{it.code<128})return value
-        val prefix=when(locale){"en"->"E:";"zh-Hans"->"S:";else->"T:"}
+        val prefix=when(locale){"en"->"E:";"ru"->"R:";"zh-Hans"->"S:";else->"T:"}
         val key=prefix+value
         if(value.length<=2048)synchronized(translations){translations[key]?.let{return it}}
         val converted=localizedField(value,locale) ?: when(locale) {
-            "en" -> enTable[value] ?: if('\n' in value) value.split('\n').joinToString("\n"){translateEnglishLine(it)} else translateEnglishLine(value)
+            "en" -> enTable[value] ?: if('\n' in value) value.split('\n').joinToString("\n"){translateTableLine(it, enTable, enFormats)} else translateTableLine(value, enTable, enFormats)
+            "ru" -> ruTable[value] ?: if('\n' in value) value.split('\n').joinToString("\n"){translateTableLine(it, ruTable, ruFormats)} else translateTableLine(value, ruTable, ruFormats)
             "zh-Hans" -> zhCnOverrides[value] ?: language.t2s(value)
             else -> language.s2t(value)
         }

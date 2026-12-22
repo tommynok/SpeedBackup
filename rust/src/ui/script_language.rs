@@ -5,12 +5,14 @@ pub(crate) fn selection<'a>(setting: &str, locale: &'a str) -> (&'static str, &'
     let tw = ("TW", "zh-TW", "zh-TW", false);
     let cn = ("CN", "zh-CN", "zh-CN", false);
     let en = ("EN", "en", "en", false);
+    let ru = ("RU", "ru", "ru", false);
     // Empty is the persisted "follow system" selection, including on upgrades.
     // Explicit choices take precedence over the system locale.
     match setting {
         "0" | "zh-Hant" | "zh-TW" => tw,
         "1" | "zh-Hans" | "zh-CN" => cn,
         "2" | "en" | "EN" => en,
+        "3" | "ru" | "RU" => ru,
         _ if [
             "zh-Hant", "zh_Hant", "zh-TW", "zh_TW", "zh-HK", "zh_HK", "zh-MO", "zh_MO",
         ]
@@ -20,6 +22,7 @@ pub(crate) fn selection<'a>(setting: &str, locale: &'a str) -> (&'static str, &'
             tw
         }
         _ if locale.starts_with("zh") => cn,
+        _ if locale.starts_with("ru") => ru,
         _ => (
             "EN",
             "en",
@@ -36,7 +39,7 @@ pub(crate) fn selection<'a>(setting: &str, locale: &'a str) -> (&'static str, &'
 fn execute(args: &[String]) -> io::Result<()> {
     match args {
         [op, setting, socket] if op == "locale" => {
-            let locale = if matches!(setting.as_str(), "0" | "1" | "2" | "en" | "EN") {
+            let locale = if matches!(setting.as_str(), "0" | "1" | "2" | "3" | "en" | "EN" | "ru" | "RU") {
                 String::new()
             } else {
                 crate::android_settings::locales(socket)

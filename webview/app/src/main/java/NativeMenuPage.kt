@@ -428,8 +428,8 @@ internal class NativeMenuPage(private val session:NativeSession):NativePage {
                     "monitor_stopped" -> "狀態監測已中斷"
                     else -> "握手失敗"
                 }
-                if(uiLanguage=="en")"$component (${translated(cause)})" else "${component}（$cause）"
-            }.joinToString(if(uiLanguage=="en")", " else "、")
+                if(uiLanguage=="en"||uiLanguage=="ru")"$component (${translated(cause)})" else "${component}（$cause）"
+            }.joinToString(if(uiLanguage=="en"||uiLanguage=="ru")", " else "、")
             val detail=when(daemon.optString("reason")){"process_exited"->"程序已結束";"timeout"->"握手逾時";"monitor_stopped"->"狀態監測已中斷";else->"握手失敗"}
             val label=when(status){"ready"->"$name 已連線";"idle"->"$name 尚未啟動";"checking"->"$name 驗證中";else->"$name 異常：${if(failedNames.isNotBlank())failedNames else translated(detail)}"}
             daemons.put(obj("state" to status,"title" to name,"caption" to when(status){"ready"->"已連線";"idle"->"尚未啟動";"checking"->"驗證中";else->"異常"},"label" to label))
@@ -620,7 +620,7 @@ internal class NativeMenuPage(private val session:NativeSession):NativePage {
             val patch=request.optJSONObject("patch")
             if(request.has("language")){
                 val language=request.getString("language")
-                require(patch==null && language in setOf("auto","zh-Hant","zh-Hans","en"))
+                require(patch==null && language in setOf("auto","zh-Hant","zh-Hans","en","ru"))
                 session.api.post("language",language)
                 session.appearance.values["language"]=language
                 reply.put("language",language)
@@ -933,7 +933,7 @@ internal class NativeMenuPage(private val session:NativeSession):NativePage {
                 if(isSchedule){
                     scheduleChoiceId=id
                     val s=menu.optJSONObject("schedule")?:scheduleData.takeIf{it.length()>0}
-                    val displayLabel=when(NativeLanguage.get()){"zh-Hans"->"定时备份";"en"->"Scheduled backup";else->"排程備份"}
+                    val displayLabel=when(NativeLanguage.get()){"zh-Hans"->"定时备份";"en"->"Scheduled backup";"ru"->"Автобэкап";else->"排程備份"}
                     return controls.button("choice:$id",displayLabel,blocked(item)){
                         scheduleForm=null;scheduleEditId="";scheduleOpen=true;scheduleError="";scheduleStatus="";refreshSchedule();session.emit()
                     }.put("navigation",true).put("iconKey","schedule").put("subtitle",scheduleSummaryText(s))
@@ -994,7 +994,7 @@ internal class NativeMenuPage(private val session:NativeSession):NativePage {
         }.put("iconKey",if(key=="miuix-monet")"monet" else key)}
         nodes+=controls.button("wallpaper:settings","壁紙"){wallpaper=true;session.emit()}.put("navigation",true).put("iconKey","wallpaper")
         setting("style","介面風格",listOf("miuix" to "Miuix","material" to "Material"))
-        setting("language","介面語言",listOf("auto" to "跟隨系統","zh-Hant" to "繁體中文","zh-Hans" to "简体中文","en" to "English"))
+        setting("language","介面語言",listOf("auto" to "跟隨系統","zh-Hant" to "繁體中文","zh-Hans" to "简体中文","en" to "English","ru" to "Русский"))
         setting("appearance","外觀",listOf("system" to "跟隨系統","light" to "淺色","dark" to "深色","space" to "星空","night" to "夜空","crimson" to "Crimson ASCII Eye"))
         if(session.appearance.values["style"]=="material") {
             setting("material-palette","調色盤風格",NativeMaterialColors.styles.map{it to it})

@@ -7,6 +7,7 @@ public final class NativeLanguage {
         Locale loc=Locale.getDefault();
         if(loc==null)return "en";
         String lang=loc.getLanguage();
+        if("ru".equalsIgnoreCase(lang))return "ru";
         if(!"zh".equalsIgnoreCase(lang))return "en";
         String script=loc.getScript();
         String country=loc.getCountry();
@@ -23,6 +24,7 @@ public final class NativeLanguage {
         if("zh-Hans".equals(value)||"zh-CN".equalsIgnoreCase(value)||"1".equals(value))return "zh-Hans";
         if("zh-Hant".equals(value)||"zh-TW".equalsIgnoreCase(value)||"0".equals(value))return "zh-Hant";
         if("en".equalsIgnoreCase(value)||"2".equals(value))return "en";
+        if("ru".equalsIgnoreCase(value)||"3".equals(value))return "ru";
         return "auto";
     }
     // Startup and :guardian read the same selection as the UI. A previously
@@ -36,6 +38,7 @@ public final class NativeLanguage {
     public static String get(){return current;}
     // The first Activity frame can draw before the model worker loads i18n/OpenCC.
     public static String openingText(){
+        if("ru".equals(current))return "Открытие…";
         if("en".equals(current))return "Opening…";
         return "zh-Hans".equals(current) ? "正在打开…" : "正在開啟…";
     }

@@ -195,6 +195,7 @@ enum TerminalLang {
     ZhHant,
     ZhHans,
     En,
+    Ru,
 }
 // All human-facing native output shares Crowdin i18n tables and the product OpenCC dictionary.
 // Never feed protocol fields, paths or identifiers through this converter.
@@ -203,10 +204,12 @@ fn terminal_lang(ui: &str, script: &str, fallback: impl FnOnce() -> TerminalLang
         "zh-Hans" => TerminalLang::ZhHans,
         "zh-Hant" => TerminalLang::ZhHant,
         "en" | "EN" => TerminalLang::En,
+        "ru" | "RU" => TerminalLang::Ru,
         _ => match script {
             "CN" | "cn" | "zh-Hans" => TerminalLang::ZhHans,
             "TW" | "tw" | "zh-Hant" => TerminalLang::ZhHant,
             "EN" | "en" => TerminalLang::En,
+            "RU" | "ru" => TerminalLang::Ru,
             _ => fallback(),
         },
     }
@@ -219,6 +222,7 @@ fn render_terminal(text: &str, lang: TerminalLang) -> String {
             .map(str::to_owned)
             .unwrap_or_else(|| super::opencc::t2s(text)),
         TerminalLang::En => super::i18n_table::translate_en(text),
+        TerminalLang::Ru => super::i18n_table::translate_ru(text),
     }
 }
 
@@ -229,6 +233,7 @@ fn current_terminal_lang() -> TerminalLang {
         || match web_language(None).as_deref() {
             Ok("zh-Hans") => TerminalLang::ZhHans,
             Ok("en") => TerminalLang::En,
+            Ok("ru") => TerminalLang::Ru,
             _ => TerminalLang::ZhHant,
         },
     )
@@ -2690,6 +2695,7 @@ pub(super) fn set_dex_locale(socket: &str, label: &str, language: &str) -> io::R
         "TW" => "zh-Hant",
         "CN" => "zh-Hans",
         "EN" => "en",
+        "RU" => "ru",
         _ => return Err(err("invalid UI language")),
     };
     if label.is_empty() || label.len() > 96
@@ -4891,6 +4897,7 @@ fn default_ui_language() -> &'static str {
     match super::opencc::script_language::selection("", &locale).0 {
         "CN" => "zh-Hans",
         "TW" => "zh-Hant",
+        "RU" => "ru",
         _ => "en",
     }
 }
@@ -4899,7 +4906,7 @@ fn web_language(save: Option<&str>) -> io::Result<String> {
     let language = web_preference(
         "language",
         "auto",
-        |v| matches!(v, "zh-Hant" | "zh-Hans" | "en" | "auto"),
+        |v| matches!(v, "zh-Hant" | "zh-Hans" | "en" | "ru" | "auto"),
         save,
     )?;
     Ok(if language == "auto" { default_ui_language().into() } else { language })
@@ -5205,7 +5212,7 @@ fn language_request(
                 .is_some_and(|v| v == "text/plain;charset=UTF-8") =>
         {
             (|| -> io::Result<String> {
-                if !matches!(req.body.as_str(), "zh-Hant" | "zh-Hans" | "en" | "auto") {
+                if !matches!(req.body.as_str(), "zh-Hant" | "zh-Hans" | "en" | "ru" | "auto") {
                     return Err(err("invalid web language"));
                 }
                 if let Some(state) = config {
@@ -5264,7 +5271,7 @@ pub fn language_reload(args: &[String]) -> i32 {
         let saved = web_preference(
             "language",
             "",
-            |v| matches!(v, "zh-Hant" | "zh-Hans" | "en" | "auto"),
+            |v| matches!(v, "zh-Hant" | "zh-Hans" | "en" | "ru" | "auto"),
             None,
         )?;
         let target = pending
@@ -5409,7 +5416,7 @@ fn preference_rule(key: &str) -> (&'static str, fn(&str) -> bool) {
         }
         "language" => {
             return ("auto", |v| {
-                matches!(v, "zh-Hant" | "zh-Hans" | "en" | "auto")
+                matches!(v, "zh-Hant" | "zh-Hans" | "en" | "ru" | "auto")
             })
         }
         "style" => return ("miuix", |v| matches!(v, "miuix" | "material")),

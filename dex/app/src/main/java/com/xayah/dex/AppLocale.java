@@ -11,7 +11,7 @@ class AppLocale {
     static String language() { return current.language(); }
 
     static boolean update(String language, String tag) {
-        if (!("en".equals(language) || "zh-Hant".equals(language) || "zh-Hans".equals(language))
+        if (!("en".equals(language) || "ru".equals(language) || "zh-Hant".equals(language) || "zh-Hans".equals(language))
                 || tag == null || tag.length() > 96 || !tag.matches("[A-Za-z0-9_-]+")) return false;
         Locale locale = Locale.forLanguageTag(tag.replace('_', '-'));
         if (locale.getLanguage().isEmpty()) return false;

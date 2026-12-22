@@ -127,7 +127,7 @@ def check_owned_source_inventory():
     print(f'Owned runtime source inventory: {len(owned)} files covered')
 
 
-def check_versions():
+def check_versions(source_only=False):
     check_owned_source_inventory()
     subprocess.run([sys.executable, str(ROOT / 'ci/check_selftest.py')], check=True)
     check_diagnostic_capabilities()
@@ -160,25 +160,26 @@ def check_versions():
             dex_versions.get('build') == values['build'], 'Dex component/build version differs')
     cargo = tomllib.loads((ROOT / 'rust/Cargo.toml').read_text(encoding='utf-8'))
     require(cargo['package']['version'] == f'{int(values["build"][1:])}.0.0', 'Cargo build version differs')
-    host = json.loads((ROOT / 'webview/embedded/metadata.json').read_text(encoding='utf-8'))
     checker = (ROOT / 'dex/app/src/main/java/com/xayah/dex/AppListReturn.java').read_text(encoding='utf-8')
-    require(host['version'] == int(dex_versions['versionCode']), 'APK version differs from release metadata')
     require('DexBuildInfo.PATCH_BUILD.equals(info.versionName)' in checker, 'DEX must verify the installed release')
-    for name, digest in host['sources'].items():
-        require(hashlib.sha256((ROOT / 'webview' / name).read_bytes()).hexdigest() == digest,
-                f'Embedded APK source is stale: {name}')
-    require(hashlib.sha256((ROOT / 'webview/embedded/speedbackup-webview.apk').read_bytes()).hexdigest() == host['apk_sha256'],
-            'Embedded APK APK hash differs')
-    verify_dex_signer(ROOT / 'tools/classes.dex', host['certificate_sha256'])
-    built_dex = ROOT / 'dex/classes.dex'
-    if built_dex.exists():
-        require(built_dex.is_file() and
-                built_dex.read_bytes() == (ROOT / 'tools/classes.dex').read_bytes(),
-                'tools/classes.dex differs from dex/classes.dex')
-    apk_bytes = (ROOT / 'webview/embedded/speedbackup-webview.apk').read_bytes()
-    require((ROOT / 'tools/speednative').is_file(), 'Missing speednative executable')
-    require(apk_bytes not in (ROOT / 'tools/speednative').read_bytes(), 'Rust still embeds the UI APK')
-    print('APK source, package version and DEX signer pin checked')
+    if not source_only:
+        host = json.loads((ROOT / 'webview/embedded/metadata.json').read_text(encoding='utf-8'))
+        require(host['version'] == int(dex_versions['versionCode']), 'APK version differs from release metadata')
+        for name, digest in host['sources'].items():
+            require(hashlib.sha256((ROOT / 'webview' / name).read_bytes()).hexdigest() == digest,
+                    f'Embedded APK source is stale: {name}')
+        require(hashlib.sha256((ROOT / 'webview/embedded/speedbackup-webview.apk').read_bytes()).hexdigest() == host['apk_sha256'],
+                'Embedded APK APK hash differs')
+        verify_dex_signer(ROOT / 'tools/classes.dex', host['certificate_sha256'])
+        built_dex = ROOT / 'dex/classes.dex'
+        if built_dex.exists():
+            require(built_dex.is_file() and
+                    built_dex.read_bytes() == (ROOT / 'tools/classes.dex').read_bytes(),
+                    'tools/classes.dex differs from dex/classes.dex')
+        apk_bytes = (ROOT / 'webview/embedded/speedbackup-webview.apk').read_bytes()
+        require((ROOT / 'tools/speednative').is_file(), 'Missing speednative executable')
+        require(apk_bytes not in (ROOT / 'tools/speednative').read_bytes(), 'Rust still embeds the UI APK')
+        print('APK source, package version and DEX signer pin checked')
     print('Versions: centralized component metadata checked')
 
 
@@ -198,7 +199,7 @@ def check_miuix_versions():
     require(not required, f'Missing resolved Miuix dependencies: {sorted(required)}')
 
 
-def check(gradle_wrappers=False):
+def check(gradle_wrappers=False, source_only=False):
     subprocess.run([sys.executable, '-X', 'utf8', str(ROOT / 'tests/native_language_test.py')], check=True)
     subprocess.run([sys.executable, str(ROOT / 'ci/generate_opencc_phrases.py'), '--check'], check=True)
     subprocess.run([sys.executable, '-X', 'utf8', str(ROOT / 'ci/sync_i18n.py'), '--check'], check=True)
@@ -249,7 +250,7 @@ def check(gradle_wrappers=False):
                 'Gradle distribution SHA256 must be pinned')
     verify_runtime(ROOT / 'tools')
     subprocess.run([sys.executable, str(ROOT / 'ci/test_runtime_hashes.py')], check=True)
-    check_versions()
+    check_versions(source_only=source_only)
     if gradle_wrappers:
         for project in WRAPPERS:
             subprocess.run(['sh', '-n', str(ROOT / project / 'gradlew')], cwd=ROOT, check=True)
@@ -278,7 +279,7 @@ def package():
             and dex_info.get('sha256') == sha256(dex.read_bytes()), 'Stale Dex build output')
     config = json.loads((ROOT / 'ci/toolchain.json').read_text(encoding='utf-8'))
     require(native_info['ndk'] == config['ndk'] and native_info['api'] == config['android_api'], 'Unexpected NDK/API build metadata')
-    check_versions()
+    check_versions(source_only=source_only)
     apk = ROOT / 'webview/embedded/speedbackup-webview.apk'
     expected = {'tools/' + n for n in REQUIRED_TOOLS | {'soc.json'}}
     expected.update({'backup_settings.json'})
@@ -309,11 +310,12 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('command', choices=['check', 'package'])
     parser.add_argument('--gradle-wrappers', action='store_true')
+    parser.add_argument('--source-only', action='store_true')
     # Accept the old CI switch during upgrades.
     parser.add_argument('--shells', dest='gradle_wrappers', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
     try:
-        check(args.gradle_wrappers) if args.command == 'check' else package()
+        check(args.gradle_wrappers, args.source_only) if args.command == 'check' else package()
     except (ValueError, OSError, KeyError, subprocess.CalledProcessError, zipfile.BadZipFile) as exc:
         print(f'CI ERROR: {exc}', file=sys.stderr)
         sys.exit(1)

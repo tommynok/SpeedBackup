@@ -1525,6 +1525,7 @@ fn localized(c: &Context, s: &str) -> String {
             .map(str::to_owned)
             .unwrap_or_else(|| super::opencc::t2s(s)),
         "EN" | "en" => super::i18n_table::translate_en(s),
+        "RU" | "ru" => super::i18n_table::translate_ru(s),
         _ => s.into(),
     }
 }

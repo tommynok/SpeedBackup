@@ -879,7 +879,7 @@ public class NotificationUtil extends BaseUtil {
                 byte[] bytes=new byte[17];int count=0,n;
                 while(count<bytes.length&&(n=in.read(bytes,count,bytes.length-count))!=-1)count+=n;
                 String language=new String(bytes,0,count,java.nio.charset.StandardCharsets.US_ASCII).trim();
-                if("zh-Hans".equals(language)||"zh-Hant".equals(language)||"en".equals(language))return language;
+                if("zh-Hans".equals(language)||"zh-Hant".equals(language)||"en".equals(language)||"ru".equals(language))return language;
             }
         }catch(Exception ignored){}finally{if(connection!=null)connection.disconnect();}
         return AppLocale.language();
@@ -892,6 +892,8 @@ public class NotificationUtil extends BaseUtil {
         if(value==null)return null;
         if ("en".equalsIgnoreCase(language) || (language == null && "EN".equalsIgnoreCase(System.getenv("SCRIPT_LANG"))))
             return NotificationStrings.english(value);
+        if ("ru".equalsIgnoreCase(language) || (language == null && "RU".equalsIgnoreCase(System.getenv("SCRIPT_LANG"))))
+            return NotificationStrings.russian(value);
         boolean simplified=language!=null ? ("zh-Hans".equals(language) || "CN".equalsIgnoreCase(language)) : "CN".equalsIgnoreCase(System.getenv("SCRIPT_LANG"));
         if(!simplified)return value;
         return NotificationStrings.simplified(value);
