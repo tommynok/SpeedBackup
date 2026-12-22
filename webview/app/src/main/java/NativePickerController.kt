@@ -30,7 +30,7 @@ internal class NativePickerController(private val session:NativeSession,private 
     fun model()=obj(
         "session" to identity,
         "selectionRevision" to revision,
-        "title" to if(multi)(if(NativeLanguage.get()=="ru")"選擇要備份的資料夾" else "選擇備份資料夾") else if(files)"選擇應用清單檔案" else "選擇備份目的地",
+        "title" to if(mode=="rescue")"選擇恢復路徑" else if(multi)"選擇備份資料夾" else if(files)"選擇應用清單" else "選擇備份目的地",
         "multi" to multi,
         "files" to files,
         "filtered" to filtered,
@@ -44,7 +44,7 @@ internal class NativePickerController(private val session:NativeSession,private 
         "parent" to parent,
         "next" to next,
         "loading" to loading,
-        "error" to error,
+        "error" to session.catalog.text(error,NativeLanguage.normalize(session.appearance.values["language"])),
         "notice" to notice,
         "resumeSession" to session.api.identity
     )
@@ -59,7 +59,9 @@ internal class NativePickerController(private val session:NativeSession,private 
             val paths=values.strings();require(paths.all{it.length<=8192&&!it.contains('\n')&&!it.contains('\r')});selected.clear();selected.addAll(if(multi)paths else paths.take(1))
         }
         if(filtered)restoreSelection=selected.singleOrNull()
-        load(saved?.optString("path")?:initial.firstOrNull()?:"")
+        // Rust resolves /sdcard against the current host user, including secondary FUSE mounts.
+        val defaultPath = if (files) "/sdcard" else ""
+        load(saved?.takeIf { it.has("path") && !it.isNull("path") }?.getString("path") ?: initial.firstOrNull() ?: defaultPath)
         val count=saved?.optInt("count",0)?.coerceIn(0,10000)?:0
         while(!filtered&&error.isEmpty()&&entries.size<count&&next!=null){val previous=entries.size;load(path,next!!,true);if(entries.size<=previous)break}
     }
@@ -86,7 +88,7 @@ internal class NativePickerController(private val session:NativeSession,private 
             if(entries.size>=10000 && next!=null){next=null;error="結果已達一萬筆，請縮小搜尋範圍"}
         }catch(e:Exception){
             if(generation!=scanGeneration)return
-            error=e.message?.take(8192)?:session.catalog.text("無法讀取資料夾",session.appearance.values["language"]?:"ru")
+            error=e.message?.take(8192)?:session.catalog.text("無法讀取資料夾",NativeLanguage.normalize(session.appearance.values["language"]))
         }finally{
             if(activeTransport===transport)activeTransport=null
             try{transport.close()}catch(_:Exception){}
@@ -127,10 +129,16 @@ internal class NativePickerController(private val session:NativeSession,private 
         error="";notice=""
         try{
             session.api.post("picker-manage",listOf(op,targetPath,arg).joinToString("\n"))
-            notice=successMsg
+            val locale=NativeLanguage.normalize(session.appearance.values["language"])
+            val label=session.catalog.text(successMsg,locale)
+            notice=when {
+                arg.isEmpty()->label
+                locale=="en"->"$label: $arg"
+                else->"$label：$arg"
+            }
             load(path)
         }catch(e:Exception){
-            error=e.message?.take(1024)?:session.catalog.text("操作失敗",session.appearance.values["language"]?:"ru")
+            error=e.message?.take(1024)?:session.catalog.text("操作失敗",NativeLanguage.normalize(session.appearance.values["language"]))
             session.emit()
         }
     }
@@ -148,7 +156,7 @@ internal class NativePickerController(private val session:NativeSession,private 
                 val target=event.optString("path")
                 val goingUp=target==parent || (path.startsWith("/") && target.startsWith("/") && isDescendantPath(path,target))
                 if(multi&&!files&&!filtered&&!goingUp&&target.isNotEmpty()&&isSameOrDescendantOfSelected(target)){
-                    notice=session.catalog.text("已選取整個資料夾，取消勾選後即可進入",session.appearance.values["language"]?:"ru")
+                    notice=session.catalog.text("已選取整個資料夾，取消勾選後即可進入",NativeLanguage.normalize(session.appearance.values["language"]))
                     session.emit()
                 }else if(target.isNotEmpty()&&isAncestorOrShortcut(target)){restoreSelection=null;load(target)}
             }
@@ -172,12 +180,12 @@ internal class NativePickerController(private val session:NativeSession,private 
             }
             "mkdir"->{
                 val name=event.optString("name").trim()
-                if(path.startsWith("/") && name.isNotEmpty())runManage("mkdir",path,name,"已建立資料夾：$name")
+                if(path.startsWith("/") && name.isNotEmpty())runManage("mkdir",path,name,"已建立資料夾")
             }
             "rename"->{
                 val target=event.optString("path")
                 val name=event.optString("name").trim()
-                if(target.startsWith("/") && name.isNotEmpty())runManage("rename",target,name,"已重新命名為：$name")
+                if(target.startsWith("/") && name.isNotEmpty())runManage("rename",target,name,"已重新命名為")
             }
             "rmdir"->{
                 val target=event.optString("path")
@@ -190,7 +198,7 @@ internal class NativePickerController(private val session:NativeSession,private 
                 val valid=if(files)entries.any{!it.getBoolean("directory")&&it.getString("path")==target}else (!filtered&&target==path)||entries.any{it.getBoolean("directory")&&it.getString("path")==target}
                 if(!loading&&valid){
                     restoreSelection=null
-                    val lang=session.appearance.values["language"]?:"ru"
+                    val lang=NativeLanguage.normalize(session.appearance.values["language"])
                     val targetCanon=canonicalForNesting(target)
                     val existingSame=selected.firstOrNull{canonicalForNesting(it)==targetCanon}
                     if(existingSame!=null){
@@ -216,6 +224,15 @@ internal class NativePickerController(private val session:NativeSession,private 
             }
             "confirm"->{
                 if(loading||(filtered&&selected.isEmpty()))return
+                if(mode=="rescue"){
+                    val target=selected.singleOrNull().orEmpty()
+                    if(!target.startsWith("/")||target.substringAfterLast('/')!=field.getString("requiredName")){
+                        error=session.catalog.text("請選擇與封存檔同名的資料夾",NativeLanguage.normalize(session.appearance.values["language"]))+" · "+field.getString("requiredName")
+                        session.emit()
+                        return
+                    }
+                    field.put("confirmed",true)
+                }
                 cancelInFlight()
                 if(multi){
                     val lines=field.getString("value").split('\n').filterNot{it in initial&&it !in selected}.toMutableList()

@@ -1,6 +1,7 @@
 package io.github.yawasau.speedbackup.webview
 
 import android.app.*
+import io.github.yawasau.speedbackup.notifications.IconRetry
 import android.content.*
 import android.content.pm.ServiceInfo
 import android.graphics.*
@@ -24,12 +25,42 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+// One opaque operation id, never a token or backup path. Shared by the UI
+// and guardian processes. Only read on a new job or a stream handshake.
+internal object PillDismissal {
+    private fun marker(c: Context) = java.io.File(c.noBackupFilesDir, "task-pill-dismissed")
+    private fun valid(job: String?) = job != null && job.length in 32..64 &&
+        job.all { it in '0'..'9' || it in 'a'..'f' }
+
+    fun matches(c: Context, job: String?): Boolean = valid(job) && runCatching {
+        val file = marker(c)
+        file.length() == job!!.length.toLong() && file.readText() == job
+    }.getOrDefault(false)
+
+    fun save(c: Context, job: String?) {
+        if (!valid(job)) return
+        runCatching {
+            val dest = marker(c)
+            val tmp = java.io.File.createTempFile("pill-", ".tmp", dest.parentFile)
+            try {
+                tmp.writeText(job!!)
+                android.system.Os.rename(tmp.path, dest.path)
+            } finally {
+                tmp.delete()
+            }
+        }.onFailure { android.util.Log.w("SpeedBackupPill", "dismissal unavailable") }
+    }
+}
+
 internal data class TaskOverlaySnapshot(
+    val job: String = "",
     val active: Boolean = false,
     val itemKind: String = "app",
     val packageName: String = "",
     val iconBase64: String = "",
     val iconUser: Int = -1,
+    val iconRevision: Long = -1L,
+    val pillBitmap: Bitmap? = null,
     val modeLabel: String = "任務執行中",
     val appName: String = "準備中",
     val countText: String = "",
@@ -40,6 +71,8 @@ internal data class TaskOverlaySnapshot(
     val etaText: String = "—",
     val isDone: Boolean = false,
     val isError: Boolean = false,
+    val restoring: Boolean = false,
+    val stopping: Boolean = false,
     val isTerminal: Boolean = false
 )
 
@@ -50,6 +83,30 @@ internal object TaskOverlayState {
     private var appInForeground = true
     private var service: TaskOverlayService? = null
     private var starting = false
+    private var checkedJob = ""
+    private var dismissedJob: String? = null
+
+    fun dismiss(c: Context, job: String) {
+        synchronized(lock) {
+            if (job.isEmpty() || snapshot.job != job) return
+            dismissedJob = job
+        }
+        PillDismissal.save(c, job)
+    }
+
+    // The App can dismiss while the guardian is starting. Share the per-job
+    // decision with the handoff path, including a dismissal not yet on disk.
+    fun dismissed(c: Context, job: String): Boolean = synchronized(lock) {
+        if (checkedJob != job) {
+            checkedJob = job
+            dismissedJob = job.takeIf { PillDismissal.matches(c.applicationContext, it) }
+        }
+        dismissedJob == job
+    }
+
+    fun presentable(job: String): Boolean = synchronized(lock) {
+        snapshot.active && snapshot.job == job && dismissedJob != job && !appInForeground
+    }
 
     private fun prefs(c: Context) =
         c.applicationContext.getSharedPreferences("native_task_overlay_v1", Context.MODE_PRIVATE)
@@ -73,7 +130,7 @@ internal object TaskOverlayState {
             service = s
             starting = false
             snap = snapshot
-            shouldShow = enabled(s) && snap.active && !appInForeground && Settings.canDrawOverlays(s)
+            shouldShow = enabled(s) && snap.active && dismissedJob != snap.job && !appInForeground && Settings.canDrawOverlays(s)
         }
         main.post {
             if (shouldShow) s.render(snap) else s.stopGracefully()
@@ -88,10 +145,10 @@ internal object TaskOverlayState {
     fun update(c: Context, next: TaskOverlaySnapshot, foreground: Boolean) {
         val app = c.applicationContext
         synchronized(lock) {
+            dismissed(app, next.job)
             snapshot = next
             appInForeground = foreground
         }
-        LiveUpdateNotifier.update(app, next)
         reconcile(app)
     }
 
@@ -106,9 +163,9 @@ internal object TaskOverlayState {
     fun clear(c: Context) {
         val app = c.applicationContext
         synchronized(lock) {
+            checkedJob = "" // A guardian may dismiss the job while it owns the window.
             snapshot = TaskOverlaySnapshot(active = false)
         }
-        LiveUpdateNotifier.cancel(app, preserveTerminal = true)
         reconcile(app)
     }
 
@@ -119,7 +176,7 @@ internal object TaskOverlayState {
         val needStart: Boolean
         synchronized(lock) {
             snap = snapshot
-            shouldShow = enabled(app) && snap.active && !appInForeground && Settings.canDrawOverlays(app)
+            shouldShow = enabled(app) && snap.active && dismissedJob != snap.job && !appInForeground && Settings.canDrawOverlays(app)
             currentService = service
             needStart = shouldShow && currentService == null && !starting
             if (needStart) starting = true
@@ -129,6 +186,12 @@ internal object TaskOverlayState {
                 if (currentService != null) {
                     currentService.render(snap)
                 } else if (needStart) {
+                    synchronized(lock) {
+                        if (!snapshot.active || appInForeground || snapshot.job == dismissedJob) {
+                            starting = false
+                            return@post
+                        }
+                    }
                     try {
                         app.startForegroundService(
                             Intent(app, TaskOverlayService::class.java).setAction(TaskOverlayService.ACTION_SHOW)
@@ -157,7 +220,95 @@ class TaskOverlayService : Service() {
         private const val NOTIFICATION_ID = 1061
     }
 
-    private lateinit var wm: WindowManager
+    private lateinit var window: TaskPillWindow
+    private var presentedJob = ""
+    internal fun render(s: TaskOverlaySnapshot) {
+        if (!TaskOverlayState.presentable(s.job)) return
+        presentedJob = s.job
+        window.render(s)
+    }
+    private fun dismiss() {
+        TaskOverlayState.dismiss(this, presentedJob)
+        stopGracefully()
+    }
+    private fun t(value: String): String = NativeLanguage.text(this, value)
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        window = TaskPillWindow(this, ::stopGracefully, ::dismiss)
+        if (ensureForeground()) TaskOverlayState.attach(this) else stopSelf()
+    }
+
+    private fun buildNotification(): Notification {
+        getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel(CHANNEL_ID, t("任務懸浮藥丸"), NotificationManager.IMPORTANCE_LOW)
+        )
+        val stopIntent = PendingIntent.getService(
+            this, NOTIFICATION_ID,
+            Intent(this, TaskOverlayService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return Notification.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_menu_info_details)
+            .setContentTitle("SpeedBackup")
+            .setContentText(t("任務懸浮藥丸顯示中"))
+            .setContentIntent(WorkGuardService.workTap(this, NOTIFICATION_ID))
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .addAction(Notification.Action.Builder(null, t("隱藏"), stopIntent).build())
+            .build()
+    }
+
+    private fun ensureForeground(): Boolean = try {
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(NOTIFICATION_ID, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else {
+            startForeground(NOTIFICATION_ID, buildNotification())
+        }
+        true
+    } catch (_: Exception) {
+        false
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            dismiss()
+            return START_NOT_STICKY
+        }
+        if (!ensureForeground()) {
+            stopGracefully()
+            return START_NOT_STICKY
+        }
+        if (!Settings.canDrawOverlays(this)) {
+            stopGracefully()
+            return START_NOT_STICKY
+        }
+        // Only render() may open a window, after checking the current job.
+        return START_NOT_STICKY
+    }
+
+    internal fun stopGracefully() {
+        window.dispose()
+        try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Exception) {}
+        stopSelf()
+    }
+
+    override fun onDestroy() {
+        TaskOverlayState.detach(this)
+        window.dispose()
+        super.onDestroy()
+    }
+}
+
+// Both hosts use the same app-owned overlay. No privileged window types.
+private class TaskPillWindow(
+    context: Context,
+    private val stopGracefully: () -> Unit,
+    private val onDismiss: () -> Unit = stopGracefully
+) : ContextWrapper(context) {
+    private val wm = getSystemService(WindowManager::class.java)
     private lateinit var params: WindowManager.LayoutParams
     private var rootFrame: FrameLayout? = null
     private var compactView: LinearLayout? = null
@@ -168,7 +319,7 @@ class TaskOverlayService : Service() {
     private val iconScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var iconJob: Job? = null
     private var appBitmap: Bitmap? = null
-    private var retryIconAt = 0L
+    private val iconRetry = IconRetry()
     private val iconCache = LruCache<String, Bitmap>(48)
 
     // Compact pill views
@@ -198,57 +349,6 @@ class TaskOverlayService : Service() {
     )
 
     private fun t(value: String): String = NativeLanguage.text(this, value)
-
-    override fun onBind(intent: Intent?): IBinder? = null
-
-    override fun onCreate() {
-        super.onCreate()
-        wm = getSystemService(WindowManager::class.java)
-        if (ensureForeground()) TaskOverlayState.attach(this) else stopSelf()
-    }
-
-    private fun buildNotification(): Notification {
-        getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, t("任務懸浮藥丸"), NotificationManager.IMPORTANCE_LOW)
-        )
-        val stopIntent = PendingIntent.getService(
-            this, NOTIFICATION_ID,
-            Intent(this, TaskOverlayService::class.java).setAction(ACTION_STOP),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        return Notification.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_menu_info_details)
-            .setContentTitle("SpeedBackup")
-            .setContentText(t("任務懸浮藥丸顯示中"))
-            .setOngoing(true)
-            .setOnlyAlertOnce(true)
-            .addAction(Notification.Action.Builder(null, t("隱藏"), stopIntent).build())
-            .build()
-    }
-
-    private fun ensureForeground(): Boolean = try {
-        if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(NOTIFICATION_ID, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-        } else {
-            startForeground(NOTIFICATION_ID, buildNotification())
-        }
-        true
-    } catch (_: Exception) {
-        false
-    }
-
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (!ensureForeground() || intent?.action == ACTION_STOP) {
-            stopGracefully()
-            return START_NOT_STICKY
-        }
-        if (!Settings.canDrawOverlays(this)) {
-            stopGracefully()
-            return START_NOT_STICKY
-        }
-        ensureWindow()
-        return START_NOT_STICKY
-    }
 
     private var overlayDark = true
     private var overlayMaterial = false
@@ -281,7 +381,7 @@ class TaskOverlayService : Service() {
         }
     }
 
-    private fun ensureWindow() {
+    fun ensureWindow() {
         if (destroyed || rootFrame != null) return
         loadOverlayTheme()
         expanded = false
@@ -546,7 +646,7 @@ class TaskOverlayService : Service() {
             }
         btnRow.addView(actionBtn("返回應用", true, 1.2f, 6f) { bringAppToFront() })
         btnRow.addView(actionBtn("收合", false, 0.9f, 6f) { setExpanded(false) })
-        btnRow.addView(actionBtn("隱藏", false, 0.9f, 0f) { stopGracefully() })
+        btnRow.addView(actionBtn("隱藏", false, 0.9f, 0f) { onDismiss() })
         card.addView(btnRow)
         return card
     }
@@ -643,21 +743,24 @@ class TaskOverlayService : Service() {
         if (rootFrame == null) return
         val previous = lastSnapshot
         lastSnapshot = s
-        val iconOwnerChanged = previous.packageName != s.packageName || previous.itemKind != s.itemKind ||
+        val iconOwnerChanged = previous.job != s.job || previous.packageName != s.packageName || previous.itemKind != s.itemKind ||
             previous.iconUser != s.iconUser
-        val iconSourceChanged = previous.iconBase64 != s.iconBase64
-        if (iconOwnerChanged || iconSourceChanged) {
+        val iconSourceChanged = previous.iconRevision != s.iconRevision || previous.iconBase64 != s.iconBase64
+        if (iconOwnerChanged || iconSourceChanged || previous.pillBitmap !== s.pillBitmap) {
             iconJob?.cancel()
-            retryIconAt = 0L
+            iconRetry.reset()
         }
         if (iconOwnerChanged) appBitmap = null
-        if ((appBitmap == null || iconSourceChanged) && iconJob?.isActive != true &&
+        if (s.pillBitmap != null) appBitmap = s.pillBitmap
+        if (s.pillBitmap == null && !iconRetry.resolved() && iconJob?.isActive != true &&
             (s.itemKind == "app" || s.itemKind == "restore_app") && (s.packageName.isNotEmpty() || s.iconBase64.isNotEmpty()) &&
-            SystemClock.elapsedRealtime() >= retryIconAt) {
+            iconRetry.begin(SystemClock.elapsedRealtime())) {
             iconJob = iconScope.launch {
                 val loaded = withContext(Dispatchers.IO) { resolveAppBitmap(s) }
-                if (loaded != null) appBitmap = loaded
-                retryIconAt = SystemClock.elapsedRealtime() + 1000
+                if (loaded != null) {
+                    appBitmap = loaded
+                    iconRetry.success()
+                }
                 if (!destroyed && rootFrame != null) {
                     val current = lastSnapshot
                     (if (expanded) cardIcon else pillIcon).setContent(appBitmap,current.itemKind,!expanded)
@@ -665,18 +768,19 @@ class TaskOverlayService : Service() {
             }
         }
         val pct = s.percent.coerceIn(0, 100)
+        val isStopping = s.stopping || (s.isTerminal && !s.isDone && !s.isError) || s.modeLabel.contains("停止") || s.modeLabel.contains("取消")
+        val isRestore = s.restoring || s.modeLabel.contains("還原") || s.modeLabel.contains("还原") || s.modeLabel.contains("恢復") || s.modeLabel.contains("恢复")
         val accent = when {
-            s.isError -> 0xFFFB7185.toInt()
-            s.isDone -> 0xFF34D399.toInt()
-            else -> 0xFF38BDF8.toInt()
+            s.isError -> 0xFFEF4444.toInt()
+            isStopping -> 0xFF64748B.toInt()
+            s.isDone || isRestore -> 0xFF10B981.toInt()
+            else -> 0xFF277AF7.toInt()
         }
-
-        val displayAppName = if (s.packageName.isEmpty() || s.itemKind !in setOf("app", "restore_app")) t(s.appName) else s.appName
 
         if (!expanded) {
             pillRing.setProgress(pct / 100f, accent)
             pillIcon.setContent(appBitmap, s.itemKind, compact = true)
-            pillApp.text = displayAppName
+            pillApp.text = s.appName
             pillCount.text = s.countText.ifEmpty { "$pct%" }
             pillSpeed.text = s.speedText
             pillSpeed.setTextColor(accent)
@@ -686,27 +790,22 @@ class TaskOverlayService : Service() {
         // Expanded card
         cardMode.text = t(s.modeLabel)
         val modeBg = when {
-            s.isError -> 0x2EFB7185
-            s.isDone -> 0x2E34D399
-            else -> 0x2938BDF8
+            s.isError -> 0x2EEF4444
+            isStopping -> 0x2E64748B
+            s.isDone || isRestore -> 0x2E10B981
+            else -> 0x29277AF7
         }
         cardMode.setTextColor(accent)
         cardModeBg.setColor(modeBg)
         if (cardMode.background !== cardModeBg) cardMode.background = cardModeBg
         cardPct.text = "$pct%"
         cardIcon.setContent(appBitmap, s.itemKind, compact = false)
-        cardApp.text = displayAppName
+        cardApp.text = s.appName
         cardStep.text = s.stepText
         cardBar.setProgress(pct / 100f, s.isError)
         cardSpeedVal.text = s.speedText
         cardSizeVal.text = s.doneSizeText
         cardEtaVal.text = s.etaText
-    }
-
-    internal fun stopGracefully() {
-        cleanupWindow()
-        try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Exception) {}
-        stopSelf()
     }
 
     private fun cleanupWindow() {
@@ -717,12 +816,10 @@ class TaskOverlayService : Service() {
         try { wm.removeViewImmediate(f) } catch (_: Exception) {}
     }
 
-    override fun onDestroy() {
+    fun dispose() {
         destroyed = true
         iconScope.cancel()
-        TaskOverlayState.detach(this)
         cleanupWindow()
-        super.onDestroy()
     }
 
     private class OverlayIconView(context: Context) : View(context) {
@@ -740,6 +837,7 @@ class TaskOverlayService : Service() {
         private val rect = RectF()
 
         fun setContent(bmp: Bitmap?, itemKind: String, compact: Boolean) {
+            if (bitmap === bmp && kind == itemKind && this.compact == compact) return
             bitmap = bmp
             kind = itemKind
             this.compact = compact
@@ -910,5 +1008,143 @@ class TaskOverlayService : Service() {
                 canvas.drawRoundRect(rect, r, r, fillPaint)
             }
         }
+    }
+}
+
+
+// The guardian has no MainActivity icon session. A root tile is a delta,
+// scoped to this lease and exact owner. Never carry artwork between users.
+internal class PillArtwork {
+    private var kind = ""
+    private var pkg = ""
+    private var user = -1
+    var revision = -1L
+        private set
+    var icon = ""
+        private set
+    var bitmap: Bitmap? = null
+        private set
+
+    fun update(data: org.json.JSONObject, tile: Bitmap?) {
+        val nextKind = data.optString("kind")
+        val nextPkg = data.optString("pkg")
+        val nextUser = data.optInt("iconUser", -1)
+        val nextRevision = data.optLong("iconRevision", -1)
+        if (kind != nextKind || pkg != nextPkg || user != nextUser || revision != nextRevision) {
+            kind = nextKind
+            pkg = nextPkg
+            user = nextUser
+            revision = nextRevision
+            icon = ""
+            bitmap = null
+        }
+        if (pkg.isEmpty() || (kind != "app" && kind != "restore_app")) return
+        if (tile != null && user in 0..99999 && tile.width == 96 && tile.height == 96) bitmap = tile
+        if (kind == "restore_app" && data.has("icon"))
+            icon = data.optString("icon").takeIf { it.length <= 262144 }.orEmpty()
+    }
+}
+
+// Runs in :guardian. Dex owns the lease and feeds the same coalesced Rust
+// progress frames even when the UI process no longer exists.
+internal object DetachedTaskPill {
+    private val main = Handler(Looper.getMainLooper())
+    private var current: Session? = null
+    private class Session(val tag: String, val lease: IBinder, val app: Context, val job: String) : IBinder.DeathRecipient {
+        var window: TaskPillWindow? = null
+        var hidden = false
+        val artwork = PillArtwork()
+        override fun binderDied() { main.post { if (current === this) release() } }
+        fun dismiss() {
+            if (current !== this || hidden) return
+            // Send only a user tap, never a teardown, render error or permission loss.
+            // A one-way transaction on the existing lease survives guardian restarts.
+            PillDismissal.save(app, job)
+            val parcel = android.os.Parcel.obtain()
+            try {
+                parcel.writeInterfaceToken("io.github.yawasau.speedbackup.taskpill.v1")
+                lease.transact(IBinder.FIRST_CALL_TRANSACTION, parcel, null, IBinder.FLAG_ONEWAY)
+            } catch (_: RemoteException) {
+                // The stream already ended.
+            } finally {
+                parcel.recycle()
+                hide()
+            }
+        }
+        fun hide() {
+            hidden = true
+            window?.dispose()
+            window = null
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    fun allowed(app: Context): Boolean =
+        app.getSharedPreferences("native_task_overlay_v1", Context.MODE_MULTI_PROCESS)
+            .getBoolean("enabled", false) && Settings.canDrawOverlays(app)
+
+    private fun release() {
+        val old = current ?: return
+        current = null
+        old.hide()
+        runCatching { old.lease.unlinkToDeath(old, 0) }
+    }
+
+    fun accept(app: Context, tag: String, lease: IBinder, frame: String?, bitmap: Bitmap?): Boolean {
+        val permitted = frame == null || allowed(app)
+        val snapshot = if (permitted && frame != null) {
+            try { org.json.JSONObject(frame) } catch (_: org.json.JSONException) { return true }
+        } else null
+        main.post {
+            val old = current
+            if (snapshot == null) {
+                if (old?.tag == tag && old.lease == lease) release()
+                return@post
+            }
+            if (!lease.isBinderAlive || !(snapshot.optBoolean("detached") || snapshot.optBoolean("pillBackground"))) return@post
+            if (old?.tag != tag || old.lease != lease) {
+                runCatching { NativeLanguage.set(NativeLanguage.saved(app)) }
+                val next = Session(tag, lease, app, snapshot.optString("pillJob"))
+                next.hidden = PillDismissal.matches(app, next.job)
+                try { lease.linkToDeath(next, 0) } catch (_: RemoteException) { return@post }
+                release()
+                current = next
+            }
+            val session = current ?: return@post
+            if (session.hidden) return@post
+            try {
+                val data = snapshot.getJSONObject("data")
+                val restore = snapshot.optString("mode") == "restore"
+                val stopping = snapshot.optBoolean("stopping")
+                val mode = NativeLanguage.text(app, if (stopping) "正在停止" else if (restore) "還原" else "備份")
+                val count = data.optString("count")
+                val eta = data.optLong("etaSec", -1)
+                val artwork = session.artwork
+                artwork.update(data, bitmap)
+                val window = session.window ?: run {
+                    val host = if (Build.VERSION.SDK_INT >= 30) {
+                        val display = app.getSystemService(android.hardware.display.DisplayManager::class.java)
+                            .getDisplay(Display.DEFAULT_DISPLAY)
+                        app.createDisplayContext(display).createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null)
+                    } else app
+                    TaskPillWindow(host, session::hide, session::dismiss).also { session.window = it }
+                }
+                window.render(TaskOverlaySnapshot(
+                    active = true, itemKind = data.optString("kind", "app"),
+                    packageName = data.optString("pkg"), iconUser = data.optInt("iconUser", -1),
+                    iconBase64 = artwork.icon, iconRevision = artwork.revision, pillBitmap = artwork.bitmap, modeLabel = mode, restoring = restore, stopping = stopping,
+                    appName = data.optString("app").ifBlank { mode }, countText = count,
+                    stepText = if (count.isEmpty()) mode else "$mode · $count",
+                    percent = data.optInt("pct").coerceIn(0, 99),
+                    speedText = data.optString("speed").ifBlank { "—" },
+                    doneSizeText = data.optString("size").ifBlank { "—" },
+                    etaText = if (eta < 0) "—" else String.format(java.util.Locale.ROOT, "%02d:%02d", eta / 60, eta % 60)
+                ))
+            } catch (e: Exception) {
+                android.util.Log.w("SpeedBackupPill", "render failed " + e.javaClass.simpleName)
+                session.hide()
+            }
+        }
+        return permitted
     }
 }

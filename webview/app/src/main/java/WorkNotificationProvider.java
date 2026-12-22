@@ -16,15 +16,140 @@ import java.util.ArrayList;
 
 /** Constructs notifications with the registered host identity on ROMs that require it. */
 public final class WorkNotificationProvider extends ContentProvider {
+    private static final Binder LIVE_OWNER = new Binder();
     private Icon smallIcon;
+    private String lastProgressState;
+
+    private synchronized void logProgress(int id, String tag, String state) {
+        if (id != 2020 || !"speedbackup_main".equals(tag) || state.equals(lastProgressState)) return;
+        lastProgressState = state;
+        android.util.Log.i("SpeedBackupNative", "WORK_NOTIFICATION id=2020 " + state);
+    }
     @Override public boolean onCreate() { return true; }
+
+    private static final String SSAID_TAG = "speedbackup_ssaid_guard";
+    private static final int SSAID_ID = 2031;
+
+    private Bundle ssaidGuard(Bundle data) {
+        Context app = getContext();
+        NotificationManager manager = app.getSystemService(NotificationManager.class);
+        int count = data.getInt("count");
+        Bundle reply = new Bundle();
+        if (count <= 0 || !manager.areNotificationsEnabled()) {
+            manager.cancel(SSAID_TAG, SSAID_ID);
+            reply.putString("status", count <= 0 ? "cancelled" : "blocked");
+            return reply;
+        }
+        String language = NativeLanguage.saved(app);
+        NativeCatalog catalog = NativeCatalog.Companion.get(app);
+        NotificationChannel channel = new NotificationChannel(SSAID_TAG,
+                catalog.text("SSAID 守護", language), NotificationManager.IMPORTANCE_LOW);
+        channel.setSound(null, null);
+        channel.enableVibration(false);
+        channel.setShowBadge(false);
+        manager.createNotificationChannel(channel);
+        if (manager.getNotificationChannel(SSAID_TAG).getImportance() == NotificationManager.IMPORTANCE_NONE) {
+            reply.putString("status", "blocked");
+            return reply;
+        }
+        int repaired = data.getInt("repaired");
+        boolean failed = data.getBoolean("unconfirmed");
+        String title = failed ? "SSAID 自動修正未完成"
+                : repaired > 0 ? "SSAID 自動修正成功" : "SSAID 守護中";
+        String watching = "守護 " + count + " 個應用，直到手機重啟";
+        String body = failed ? "多次重試後仍無法確認，請查看診斷日誌"
+                : repaired > 0 ? "已修正 " + repaired + " 個應用，繼續守護 " + count + " 個應用" : watching;
+        String details = catalog.text(body + (failed ? "\n" + watching : ""), language);
+        ArrayList<String> names = data.getStringArrayList("failures");
+        if (failed && names != null && !names.isEmpty())
+            details += "\n" + android.text.TextUtils.join("\n", names);
+        if (smallIcon == null) smallIcon = Icon.createWithBitmap(com.xayah.dex.SpeedBackupIcons.notificationBitmap(96));
+        Notification notification = new Notification.Builder(app, SSAID_TAG)
+                .setSmallIcon(smallIcon).setColor(0xff2f6fed)
+                .setContentTitle(catalog.text(title, language)).setContentText(catalog.text(body, language))
+                .setStyle(new Notification.BigTextStyle().bigText(details))
+                .setOngoing(true).setOnlyAlertOnce(true).setShowWhen(false)
+                .setVisibility(Notification.VISIBILITY_PRIVATE).build();
+        manager.notify(SSAID_TAG, SSAID_ID, notification);
+        reply.putString("status", failed ? "unconfirmed" : repaired > 0 ? "repaired" : "watching");
+        return reply;
+    }
 
     @Override public Bundle call(String method, String arg, Bundle data) {
         if (Binder.getCallingUid() != 0) throw new SecurityException("root worker required");
+        if ("ssaid-guard".equals(method) && data != null) {
+            long token = Binder.clearCallingIdentity();
+            try { return ssaidGuard(data); }
+            finally { Binder.restoreCallingIdentity(token); }
+        }
+        if (method.startsWith("live-")) {
+            if (arg == null || !arg.matches("live-[a-f0-9-]{36}")) throw new IllegalArgumentException("tag");
+            long identity = Binder.clearCallingIdentity();
+            try {
+                Context app = getContext();
+                NotificationManager nm = app.getSystemService(NotificationManager.class);
+                String channel = "task-live-updates-v1";
+                int id = LiveUpdateNotifier.NOTIFICATION_ID;
+                Bundle reply = new Bundle();
+                switch (method) {
+                    case "live-pill":
+                        if (data == null || data.getBinder("lease") == null)
+                            throw new IllegalArgumentException("missing pill lease");
+                        android.os.Parcelable tile = data.getParcelable("pillIcon");
+                        if (!DetachedTaskPill.INSTANCE.accept(app, arg, data.getBinder("lease"), data.getString("frame"),
+                                tile instanceof android.graphics.Bitmap ? (android.graphics.Bitmap) tile : null))
+                            reply.putBoolean("disabled", true);
+                        break;
+                    case "live-dismissed":
+                        reply.putBoolean("dismissed", data != null
+                                && PillDismissal.INSTANCE.matches(app, data.getString("pillJob")));
+                        break;
+                    case "live-dismiss":
+                        if (data != null) PillDismissal.INSTANCE.save(app, data.getString("pillJob"));
+                        break;
+                    case "live-open":
+                        if (data != null) reply.putBoolean("dismissed",
+                                PillDismissal.INSTANCE.matches(app, data.getString("pillJob")));
+                        reply.putBoolean("pill", DetachedTaskPill.INSTANCE.allowed(app));
+                        reply.putBinder("owner", LIVE_OWNER);
+                        // Main UI commits preferences; reload for each new operation in :guardian.
+                        boolean enabled = app.getSharedPreferences("native_live_updates_v1",
+                                Context.MODE_MULTI_PROCESS).getBoolean("enabled", true);
+                        if (!enabled || !nm.areNotificationsEnabled()) return reply;
+                        String uiLanguage = NativeLanguage.saved(app);
+                        boolean simplified = "zh-Hans".equals(uiLanguage);
+                        boolean english = "en".equals(uiLanguage);
+                        if (nm.getNotificationChannel(channel) == null) {
+                            NotificationChannel ch = new NotificationChannel(channel,
+                                    english ? "Live task progress (Live Updates)" : (simplified ? "任务实时进度 (Live Updates)" : "任務即時進度 (Live Updates)"),
+                                    NotificationManager.IMPORTANCE_DEFAULT);
+                            ch.setSound(null,null);
+                            ch.enableVibration(false);
+                            ch.setShowBadge(false);
+                            nm.createNotificationChannel(ch);
+                        }
+                        if(nm.getNotificationChannel(channel).getImportance()==NotificationManager.IMPORTANCE_NONE)return reply;
+                        reply.putBoolean("enabled",true);
+                        reply.putBoolean("simplified",simplified);
+                        reply.putString("language",uiLanguage);
+                        reply.putBoolean("promoted", LiveUpdateNotifier.INSTANCE.canPostPromoted(app));
+                        reply.putParcelable("tap",WorkGuardService.launcherWorkTap(app,id));
+                        break;
+                    case "live-post":
+                        Notification n=data.getParcelable("notification");
+                        if(n==null||!channel.equals(n.getChannelId()))throw new IllegalArgumentException("channel");
+                        nm.notify(arg,id,n);
+                        break;
+                    case "live-cancel": nm.cancel(arg,id);break;
+                    default: throw new IllegalArgumentException("method");
+                }
+                return reply;
+            } finally { Binder.restoreCallingIdentity(identity); }
+        }
         if ("schedule-result".equals(method)) {
             if (arg == null || arg.length() > 200) throw new IllegalArgumentException("invalid schedule result");
             Context context = getContext();
-            String language = context.getSharedPreferences(WorkGuardService.PREFS, 0).getString("uiLanguage", "ru");
+            String language = NativeLanguage.saved(context);
             NativeCatalog catalog = NativeCatalog.Companion.get(context);
             String title = catalog.text("排程備份", language);
             data = new Bundle();
@@ -33,7 +158,8 @@ public final class WorkNotificationProvider extends ContentProvider {
             ch.enableVibration(false);
             data.putParcelable("channel", ch);
             data.putString("title", title);
-            data.putString("text", catalog.text(arg, language));
+            data.putString("text", io.github.yawasau.speedbackup.notifications.ScheduleText.format(
+                    arg, language, key -> catalog.text(key, language)));
             data.putString("tag", "scheduled-backup");
             data.putInt("id", 1445);
             data.putBoolean("showWhen", true);
@@ -45,34 +171,34 @@ public final class WorkNotificationProvider extends ContentProvider {
         long token = Binder.clearCallingIdentity();
         try {
             Context ctx = getContext();
-            String uiLang = ctx.getSharedPreferences(WorkGuardService.PREFS, 0).getString("uiLanguage", "ru");
-            NativeCatalog uiCatalog = "ru".equals(uiLang) ? NativeCatalog.Companion.get(ctx) : null;
             NotificationManager manager = ctx.getSystemService(NotificationManager.class);
             NotificationChannel channel = data.getParcelable("channel");
             Bundle result = new Bundle();
-            if (channel == null || !manager.areNotificationsEnabled()) return result;
-            if (uiCatalog != null && channel.getName() != null) {
-                channel = new NotificationChannel(channel.getId(), uiCatalog.text(channel.getName().toString(), uiLang), channel.getImportance());
+            int id = data.getInt("id");
+            String tag = data.getString("tag");
+            if (channel == null || !manager.areNotificationsEnabled()) {
+                logProgress(id, tag, "posted=false reason=notifications_disabled_or_channel_missing");
+                return result;
             }
             manager.createNotificationChannel(channel);
-            if (manager.getNotificationChannel(channel.getId()).getImportance() == NotificationManager.IMPORTANCE_NONE)
+            if (manager.getNotificationChannel(channel.getId()).getImportance() == NotificationManager.IMPORTANCE_NONE) {
+                logProgress(id, tag, "posted=false reason=channel_disabled");
                 return result;
-            if (smallIcon == null) smallIcon = Icon.createWithBitmap(com.xayah.dex.SpeedBackupIcons.notificationBitmap(96));
-            String nTitle = data.getString("title");
-            String nText = data.getString("text");
-            String nSub = data.getString("sub");
-            if (uiCatalog != null) {
-                if (nTitle != null) nTitle = uiCatalog.text(nTitle, uiLang);
-                if (nText != null) nText = uiCatalog.text(nText, uiLang);
-                if (nSub != null) nSub = uiCatalog.text(nSub, uiLang);
             }
+            if (smallIcon == null) smallIcon = Icon.createWithBitmap(com.xayah.dex.SpeedBackupIcons.notificationBitmap(96));
             Notification.Builder b = new Notification.Builder(ctx, channel.getId())
                     .setSmallIcon(smallIcon).setColor(0xff2f6fed)
-                    .setContentTitle(nTitle).setContentText(nText)
+                    .setContentTitle(data.getString("title")).setContentText(data.getString("text"))
                     .setOngoing(data.getBoolean("ongoing")).setAutoCancel(data.getBoolean("autoCancel"))
                     .setOnlyAlertOnce(data.getBoolean("once")).setShowWhen(data.getBoolean("showWhen"))
-                    .setWhen(data.getLong("when")).setSubText(nSub)
+                    .setWhen(data.getLong("when")).setSubText(data.getString("sub"))
                     .setGroup(data.getString("group")).setGroupSummary(data.getBoolean("summary"));
+            boolean resumable = id == 2020 && "speedbackup_main".equals(tag) && data.getBoolean("ongoing");
+            if (resumable) {
+                b.setContentIntent(android.os.Build.VERSION.SDK_INT >= 29
+                        ? WorkGuardService.launcherWorkTap(ctx, id)
+                        : WorkGuardService.workTap(ctx, id));
+            }
             Bitmap icon = data.getParcelable("icon");
             if (icon != null) b.setLargeIcon(icon);
             if (data.getBoolean("hasProgress")) {
@@ -82,17 +208,15 @@ public final class WorkNotificationProvider extends ContentProvider {
             }
             ArrayList<String> lines = data.getStringArrayList("lines");
             String big = data.getString("big");
-            if (uiCatalog != null && big != null) big = uiCatalog.text(big, uiLang);
-            String metric = data.getString("metric");
-            if (uiCatalog != null && metric != null) metric = uiCatalog.text(metric, uiLang);
             if (lines != null && !lines.isEmpty()) {
                 Notification.InboxStyle style = new Notification.InboxStyle();
-                if (big != null && !big.isEmpty()) style.setBigContentTitle(nTitle);
-                for (String line : lines) style.addLine(uiCatalog != null ? uiCatalog.text(line, uiLang) : line);
-                if (metric != null) style.setSummaryText(metric);
+                if (big != null && !big.isEmpty()) style.setBigContentTitle(data.getString("title"));
+                for (String line : lines) style.addLine(line);
+                if (data.getString("metric") != null) style.setSummaryText(data.getString("metric"));
                 b.setStyle(style);
             } else if (big != null && !big.isEmpty()) b.setStyle(new Notification.BigTextStyle().bigText(big));
-            manager.notify(data.getString("tag"), data.getInt("id"), b.build());
+            manager.notify(tag, id, b.build());
+            logProgress(id, tag, "posted=true resume=" + resumable);
             result.putBoolean("posted", true);
             return result;
         } finally { Binder.restoreCallingIdentity(token); }

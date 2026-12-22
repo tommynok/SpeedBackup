@@ -143,7 +143,8 @@ final class AppInventoryUtil {
 
     static synchronized String render(int userId, String format, String filter, boolean refresh) throws Exception {
         if ("pickerRows".equals(format)) {
-            if (!"all".equals(filter) && !"system".equals(filter)) throw new IllegalArgumentException("picker filter");
+            boolean withFlags = "picker".equals(filter);
+            if (!withFlags && !"all".equals(filter) && !"system".equals(filter)) throw new IllegalArgumentException("picker filter");
             PackageManager pm = PackageManagerUtil.getPackageManager(HiddenApiHelper.getContext()).packageManager();
             List<PackageInfo> packages = installedPackages(pm, userId, 0);
             if (packages == null) throw new IllegalStateException("No package inventory");
@@ -154,12 +155,13 @@ final class AppInventoryUtil {
                 if ("system".equals(filter) && (app.flags & ApplicationInfo.FLAG_SYSTEM) == 0) continue;
                 String label = info.packageName;
                 try {
-                    CharSequence value = app.loadLabel(pm);
+                    CharSequence value = PackageManagerUtil.label(pm, app);
                     if (value != null && !value.toString().trim().isEmpty()) label = value.toString();
                 } catch (RuntimeException ignored) { }
                 JsonArray row = new JsonArray(2);
                 row.add(info.packageName);
                 row.add(label);
+                if (withFlags) row.add((app.flags & ApplicationInfo.FLAG_SYSTEM) != 0);
                 rows.add(row);
             }
             return GSON.toJson(rows);
@@ -236,7 +238,7 @@ final class AppInventoryUtil {
         return out.toString();
     }
 
-    private static List<PackageInfo> installedPackages(PackageManager pm, int userId, int flags) {
+    static List<PackageInfo> installedPackages(PackageManager pm, int userId, int flags) {
         PackageManagerHidden hidden = Refine.unsafeCast(pm);
         return hidden.getInstalledPackagesAsUser(flags, userId);
     }
@@ -245,6 +247,7 @@ final class AppInventoryUtil {
         Context context = HiddenApiHelper.getContext();
         PackageManager manager = PackageManagerUtil.getPackageManager(context).packageManager();
         List<PackageInfo> packages = installedPackages(manager, userId, PackageManager.GET_META_DATA);
+        if (packages == null) throw new IllegalStateException("package manager unavailable");
         String schema = includeApkPaths ? "BACKUP_MAPS_1" : "RESTORE_MAPS_1";
         StringBuilder output = new StringBuilder(schema).append('\t').append(userId).append('\n');
         int count = 0;
@@ -458,7 +461,10 @@ final class AppInventoryUtil {
         PackageManagerHidden pmHidden = Refine.unsafeCast(pm);
         try {
             PackageInfo pi = pmHidden.getPackageInfoAsUser(pkgName, PackageManager.GET_META_DATA, userId);
-            Item item = toItem(pm, pi, userId);
+            // The visibility receipt only consumes UID, enabled state and
+            // version. Full inventory also resolves labels and scans APKs
+            // for Xposed metadata, which are unnecessary after each install.
+            InstallPackageFacts item = installPackageFacts(pi);
             if (item == null) throw new IllegalStateException("ITEM_NULL");
             String userDataDir = "/data/user/" + userId + "/" + pkgName;
             String userDeDataDir = "/data/user_de/" + userId + "/" + pkgName;
@@ -468,6 +474,7 @@ final class AppInventoryUtil {
                     .append(new File(userDataDir).isDirectory() ? "true" : "false").append('\t')
                     .append(new File(userDeDataDir).isDirectory() ? "true" : "false").append("\tOK\n");
         } catch (Throwable t) {
+            if (!(t instanceof PackageManager.NameNotFoundException)) throw new IllegalStateException("package query failed",t);
             out.append("MISSING\t").append(sanitize(pkgName)).append('\t').append(userId)
                     .append("\tfalse\tfalse\t-1\tfalse\t-1\tfalse\tfalse\t")
                     .append(sanitize(t.getClass().getSimpleName())).append('\n');
@@ -747,9 +754,12 @@ final class AppInventoryUtil {
         boolean targetInstalled = false;
         try {
             PackageInfo targetPi = snapshot.packageInfo(target);
-            targetInstalled = targetPi != null && targetPi.applicationInfo != null;
+            if (targetPi == null || targetPi.applicationInfo == null) throw new IllegalStateException("target facts missing");
+            targetInstalled = true;
             try { targetInstaller = pm.getInstallerPackageName(target); } catch (Throwable ignored) { targetInstaller = ""; }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            if (!(t instanceof PackageManager.NameNotFoundException)) throw new IllegalStateException("target query failed",t);
+        }
         try {
             PackageInfo pi = snapshot.packageInfo(installer);
             InstallPackageFacts item = installPackageFacts(pi);
@@ -771,6 +781,7 @@ final class AppInventoryUtil {
                     .append(!installAllowed ? "INSTALL_PERMISSION_DENIED"
                             : dataOk ? "OK" : (deDataOk ? "DATA_DIR_MISSING_DE_EXISTS" : "DATA_DIR_MISSING")).append("\n");
         } catch (Throwable t) {
+            if (!(t instanceof PackageManager.NameNotFoundException)) throw new IllegalStateException("package query failed",t);
             out.append("MISSING\t").append(sanitize(target)).append('\t').append(sanitize(installer)).append('\t').append(userId)
                     .append("\t").append(targetInstalled ? "true" : "false").append('\t').append(sanitize(targetInstaller))
                     .append("\tfalse\tfalse\t-1\t\t\t-1\t")
@@ -958,6 +969,18 @@ final class AppInventoryUtil {
         return users;
     }
 
+    static String listUsersJson() throws Exception {
+        java.util.TreeSet<Integer> sorted = new java.util.TreeSet<>(actualUsers(0));
+        StringBuilder sb = new StringBuilder("[");
+        boolean first = true;
+        for (int id : sorted) {
+            if (!first) sb.append(',');
+            first = false;
+            sb.append(id);
+        }
+        return sb.append("]\n").toString();
+    }
+
     private static boolean isInstalledAnyUser(PackageManager pm, PackageManagerHidden pmHidden, String pkgName, int preferredUserId) throws Exception {
         for (int u : actualUsers(preferredUserId)) {
             try {
@@ -1013,12 +1036,13 @@ final class AppInventoryUtil {
                 PackageInfo pkg = pmHidden.getPackageInfoAsUser(pkgName, PackageManager.GET_META_DATA, userId);
                 Item item = toItem(pm, pkg, userId);
                 if (item == null) {
-                    appendMissingFact(out, userId, pkgName, "ITEM_NULL");
+                    throw new IllegalStateException("ITEM_NULL");
                 } else {
                     appendItemFact(out, item, "OK");
                 }
             } catch (Throwable t) {
-                appendMissingFact(out, userId, pkgName, t.getClass().getSimpleName());
+                if (!(t instanceof PackageManager.NameNotFoundException)) throw new IllegalStateException("package query failed", t);
+                appendMissingFact(out, userId, pkgName, "NameNotFoundException");
             }
         }
         if (!any) appendMissingFact(out, userId, "", "BAD_ARGS");
@@ -1104,30 +1128,35 @@ final class AppInventoryUtil {
 
     private static List<Item> snapshot(int userId, boolean refresh, Set<String> labelTargets) throws Exception {
         boolean strict = labelTargets != null;
-        Locale locale = AppLocale.parse(System.getenv("APP_LABEL_LOCALE"));
+        Locale locale = AppLocale.label();
         String cacheKey = userId + "|" + (locale == null ? "" : locale.toLanguageTag());
         if (!refresh && !strict) {
             List<Item> cached = CACHE.get(cacheKey);
             if (cached != null) return cached;
         }
         Context ctx = HiddenApiHelper.getContext();
-        PackageManagerUtil.PackageManagerWithLocale pmWithLocale = PackageManagerUtil.getPackageManager(ctx);
-        PackageManager pm = pmWithLocale.packageManager();
-        Locale effectiveLocale = pmWithLocale.locale();
-        if (effectiveLocale == null) effectiveLocale = locale;
+        // Capture once, so the cache key and PackageManager agree across a switch.
+        PackageManager pm = PackageManagerUtil.getPackageManager(ctx, locale);
+        Locale effectiveLocale = locale;
         List<PackageInfo> packages = installedPackages(pm, userId, PackageManager.GET_META_DATA);
-        if (strict && packages == null) throw new IllegalStateException("Incomplete package inventory");
+        if (packages == null && !strict) {
+            android.os.SystemClock.sleep(100L);
+            packages = installedPackages(pm, userId, PackageManager.GET_META_DATA);
+        }
+        if (packages == null) throw new IllegalStateException("Incomplete package inventory");
         List<Item> items = new ArrayList<>();
         if (packages != null) {
             // Only the fresh selection inventory uses bounded parallel reads.
             // Consume in PackageManager order so stable sort ties remain unchanged.
+            String negatives = negativeApks(packages);
             List<Item> scanned = strict && packages.size() >= 32
-                    ? selectionItems(pm, packages, userId, labelTargets) : null;
+                    ? selectionItems(pm, packages, userId, labelTargets, negatives) : null;
             int index = 0;
             for (PackageInfo pkg : packages) {
-                Item item = scanned == null ? toItem(pm, pkg, userId, labelTargets) : scanned.get(index);
+                Item item = scanned == null ? toItem(pm, pkg, userId, labelTargets,
+                        !negatives.isEmpty() && negatives.charAt(index) == '1') : scanned.get(index);
                 index++;
-                if (strict && (item == null || item.packageName == null || item.packageName.isEmpty())) {
+                if (item == null || item.packageName == null || item.packageName.isEmpty()) {
                     throw new IllegalStateException("Incomplete package inventory item");
                 }
                 if (strict && item != null && item.xposedUnknown) {
@@ -1154,8 +1183,47 @@ final class AppInventoryUtil {
         items.sort((a, b) -> keys.get(a.label).compareTo(keys.get(b.label)));
     }
 
+    // One pinned native scan per full inventory. A positive or ambiguous ZIP,
+    // old helper, interruption or incomplete reply always takes the ZipFile path.
+    private static String negativeApks(List<PackageInfo> packages) throws InterruptedException {
+        if (packages.size() < 32 || packages.size() > 4000) return "";
+        Process child = null;
+        try {
+            String helper = NativeHelperLocator.nativeHelperPath();
+            if (helper == null) return "";
+            List<List<String>> rows = new ArrayList<>(packages.size());
+            for (PackageInfo pkg : packages) {
+                ApplicationInfo app = pkg == null ? null : pkg.applicationInfo;
+                List<String> paths = new ArrayList<>();
+                if (app != null) {
+                    paths.add(app.sourceDir);
+                    if (app.splitSourceDirs != null) paths.addAll(Arrays.asList(app.splitSourceDirs));
+                    if (paths.contains(null)) paths.clear();
+                }
+                rows.add(paths);
+            }
+            byte[] data = GSON.toJson(rows).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            if (data.length > 2097152) return "";
+            child = NativeHelperLocator.startPinned(new ProcessBuilder(helper, "speedscan", "device-startup", "xposed-scan")
+                    .redirectErrorStream(true));
+            try (java.io.OutputStream input = child.getOutputStream()) { input.write(data); }
+            if (!child.waitFor(4, java.util.concurrent.TimeUnit.SECONDS) || child.exitValue() != 0) return "";
+            try (java.io.DataInputStream output = new java.io.DataInputStream(child.getInputStream())) {
+                byte[] flags = new byte[packages.size()];
+                output.readFully(flags);
+                if (output.read() != '\n' || output.read() != -1) return "";
+                for (byte b : flags) if (b != '0' && b != '1') return "";
+                return new String(flags, java.nio.charset.StandardCharsets.US_ASCII);
+            }
+        } catch (java.io.IOException | RuntimeException unavailable) {
+            return "";
+        } finally {
+            if (child != null && child.isAlive()) child.destroyForcibly();
+        }
+    }
+
     private static List<Item> selectionItems(PackageManager pm, List<PackageInfo> packages,
-            int userId, Set<String> labelTargets) throws Exception {
+            int userId, Set<String> labelTargets, String negatives) throws Exception {
         List<Item> result = new ArrayList<>(packages.size());
         if (labelTargets == null || packages.size() < 32) {
             for (PackageInfo pkg : packages) result.add(toItem(pm, pkg, userId, labelTargets));
@@ -1164,7 +1232,10 @@ final class AppInventoryUtil {
         java.util.concurrent.ExecutorService workers = java.util.concurrent.Executors.newFixedThreadPool(4);
         try {
             List<java.util.concurrent.Future<Item>> pending = new ArrayList<>(packages.size());
-            for (PackageInfo pkg : packages) pending.add(workers.submit(() -> toItem(pm, pkg, userId, labelTargets)));
+            for (PackageInfo pkg : packages) {
+                boolean absent = !negatives.isEmpty() && negatives.charAt(pending.size()) == '1';
+                pending.add(workers.submit(() -> toItem(pm, pkg, userId, labelTargets, absent)));
+            }
             for (java.util.concurrent.Future<Item> item : pending) result.add(item.get());
             return result;
         } catch (InterruptedException interrupted) {
@@ -1184,6 +1255,11 @@ final class AppInventoryUtil {
     }
 
     private static Item toItem(PackageManager pm, PackageInfo pkg, int userId, Set<String> labelTargets) {
+        return toItem(pm, pkg, userId, labelTargets, false);
+    }
+
+    private static Item toItem(PackageManager pm, PackageInfo pkg, int userId,
+                               Set<String> labelTargets, boolean absent) {
         try {
             if (pkg == null || pkg.applicationInfo == null || pkg.packageName == null) return null;
             ApplicationInfo ai = pkg.applicationInfo;
@@ -1191,11 +1267,11 @@ final class AppInventoryUtil {
             item.userId = userId;
             item.packageName = pkg.packageName;
             item.system = (ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
-            XposedModuleScanner.Facts xposedFacts = xposedFacts(ai);
+            XposedModuleScanner.Facts xposedFacts = xposedFacts(ai, absent);
             item.label = pkg.packageName;
             if (labelTargets == null || !item.system || xposedFacts.module || labelTargets.contains(pkg.packageName)) {
                 AppLabelResolver.Result resolvedLabel = AppLabelResolver.resolve(new AppLabelResolver.Source() {
-                    public CharSequence primary() { return ai.loadLabel(pm); }
+                    public CharSequence primary() { return PackageManagerUtil.label(pm, ai); }
                     public CharSequence nonLocalized() { return ai.nonLocalizedLabel; }
                     public CharSequence resource() throws Exception {
                         return ai.labelRes == 0 ? null : pm.getResourcesForApplication(ai).getText(ai.labelRes);
@@ -1295,6 +1371,10 @@ final class AppInventoryUtil {
     }
 
     static XposedModuleScanner.Facts xposedFacts(ApplicationInfo info) {
+        return xposedFacts(info, false);
+    }
+
+    private static XposedModuleScanner.Facts xposedFacts(ApplicationInfo info, boolean absent) {
         if (info == null) return XposedModuleScanner.inspect(false, null, null);
         boolean legacyMetadata = false;
         boolean metadataError = false;
@@ -1303,7 +1383,13 @@ final class AppInventoryUtil {
                 legacyMetadata = XposedModuleScanner.legacyMetadata(info.metaData.get(XPOSED_MODULE_METADATA));
             }
         } catch (RuntimeException ignored) { metadataError = true; }
-        XposedModuleScanner.Facts facts = XposedModuleScanner.inspect(legacyMetadata, info.sourceDir, info.splitSourceDirs);
+        XposedModuleScanner.Facts facts;
+        if (absent && !legacyMetadata) {
+            facts = new XposedModuleScanner.Facts();
+            facts.apkScanned = 1 + (info.splitSourceDirs == null ? 0 : info.splitSourceDirs.length);
+        } else {
+            facts = XposedModuleScanner.inspect(legacyMetadata, info.sourceDir, info.splitSourceDirs);
+        }
         if (metadataError) facts.apkErrors++;
         return facts;
     }

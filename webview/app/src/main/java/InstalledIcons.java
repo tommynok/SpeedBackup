@@ -19,8 +19,16 @@ final class InstalledIcons {
     private static final LruCache<String,Tile> tiles=new LruCache<String,Tile>(4*1024*1024){
         protected int sizeOf(String key,Tile value){return value.png.length+128;}
     };
+    private static final LruCache<Tile,Bitmap> decoded=new LruCache<Tile,Bitmap>(1024*1024){
+        protected int sizeOf(Tile key,Bitmap value){return key.png.length+value.getAllocationByteCount()+128;}
+    };
+    static synchronized Bitmap cachedBitmap(int user,String pkg){
+        if(session==null||user<0||pkg.isEmpty())return null;
+        Tile tile=tiles.get(user+":"+pkg);
+        return tile!=null&&SystemClock.elapsedRealtime()-tile.time<60000?decoded.get(tile):null;
+    }
     private static IBinder session;
-    static synchronized void attach(IBinder next){if(session!=next){tiles.evictAll();session=next;}}
+    static synchronized void attach(IBinder next){if(session!=next){tiles.evictAll();decoded.evictAll();session=next;}}
     static synchronized void detach(IBinder old){if(session==old)attach(null);}
     static byte[] fromInfo(IBinder owner,Context context,ApplicationInfo app){
         byte[] png=render(context,app);
@@ -50,7 +58,14 @@ final class InstalledIcons {
             }catch(android.os.RemoteException|RuntimeException unavailable){return null;}
             finally{request.recycle();reply.recycle();}
         }
-        return png==null?null:BitmapFactory.decodeByteArray(png,0,png.length);
+        if(png==null)return null;
+        Bitmap result=BitmapFactory.decodeByteArray(png,0,png.length);
+        synchronized(InstalledIcons.class){
+            if(session!=owner)return null;
+            Tile tile=tiles.get(user+":"+pkg);
+            if(result!=null&&tile!=null&&tile.png==png)decoded.put(tile,result);
+        }
+        return result;
     }
     private static byte[] render(android.content.Context context,android.content.pm.ApplicationInfo app){
         android.graphics.Bitmap bitmap=null;

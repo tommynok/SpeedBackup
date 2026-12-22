@@ -322,7 +322,7 @@
       "id": "dex.device_model_name_map.v1",
       "enabled": true,
       "required": false,
-      "detail": "Device_List is Dex-builtin only; external tools/Device_List override is intentionally removed"
+      "detail": "Rust static table resolves deviceFacts without an external Device_List"
     },
     {
       "id": "dex.build_info.unified_version.v1",
@@ -388,13 +388,13 @@
       "id": "dex.device_model_db.entry_count_runtime.v1",
       "enabled": true,
       "required": true,
-      "detail": "DeviceModelDb.entryCount returns BY_KEY.size so model count reflects actual normalized map entries"
+      "detail": "deviceFacts returns the actual Rust base-table length"
     },
     {
       "id": "dex.device_model_db.entry_count_selfcheck.v1",
       "enabled": true,
       "required": true,
-      "detail": "deviceFacts reports expected/runtime DeviceModelDb entry-count equality so generated table shrink/duplication is visible in dex_check"
+      "detail": "Rust compares the base-table length to its expected count for dex_check"
     },
     {
       "id": "dex.convergence.boundary_100_reviewed.v1",
@@ -532,7 +532,7 @@
       "id": "dex.daemon_supervisor.r8_keep.v1",
       "enabled": true,
       "required": true,
-      "detail": "keeps DaemonSupervisorUtil in release R8 output so app_process supervisor does not crash with ClassNotFoundException on Android Canary"
+      "detail": "native speednative watchdog needs no R8 entry point; retained capability for legacy clients"
     },
     {
       "id": "appstate.verify.android17_platform_permission_policy.dex.v1",
@@ -799,12 +799,6 @@
       "detail": "processObserver batch writes per-token persistent safety state; stale cleanup restores wake-block/cgroup safety nets before deleting state"
     },
     {
-      "id": "dex.app_wake_block.persistent_state.v1",
-      "enabled": true,
-      "required": true,
-      "detail": "wake-block writes atomic disk snapshot after original-state capture and each touched AppOps/standby apply"
-    },
-    {
       "id": "dex.app_wake_block.persistent_restore.v1",
       "enabled": true,
       "required": true,
@@ -839,12 +833,6 @@
       "enabled": true,
       "required": true,
       "detail": "TTL cleanup retains stale wake-block state files when restore fails, preserving audit trail and retry ability"
-    },
-    {
-      "id": "dex.app_wake_block.snapshot_unsafe_refuse_apply.v1",
-      "enabled": true,
-      "required": true,
-      "detail": "wake-block refuses to apply AppOps/standby restrictions when the original-state snapshot is unsafe, avoiding unrecoverable residual restrictions"
     },
     {
       "id": "dex.app_wake_block.exempted_restore_alias.v1",
@@ -994,7 +982,7 @@
       "id": "dex.cgroup_freezer.native_helper_optional.v1",
       "enabled": true,
       "required": true,
-      "detail": "cgroup freezer lifecycle can use optional native cgfreezer helper for raw /proc and cgroup.freeze hot path, with Java fallback and the same persistent restore semantics"
+      "detail": "Rust owns raw process and cgroup operations, session decisions and persistent recovery"
     },
     {
       "id": "dex.process_observer.native_logd_events_optional.v1",
@@ -1006,7 +994,7 @@
       "id": "dex.cgroup_freezer.native_daemon_optional.v1",
       "enabled": true,
       "required": true,
-      "detail": "optional cgfreezerd unix socket daemon provides persistent scan/freeze/thaw/logd event hot path with Dex lifecycle/state fallback"
+      "detail": "Rust coordinator owns the persistent cgfreezer connection for scan, freeze, thaw and log events"
     },
     {
       "id": "dex.cgroup_freezer.batch_daemon_prewarm.v1",
@@ -1018,19 +1006,19 @@
       "id": "dex.cgroup_freezer.persistent_batch_session.v1",
       "enabled": true,
       "required": true,
-      "detail": "native cgfreezerd stays alive after batch prewarm; each app sends fast SCAN/FREEZE/THAW/KILL commands and resolves uid/pid in C for the current round"
+      "detail": "A run-scoped native daemon serves verified freeze, thaw and kill requests across the batch"
     },
     {
       "id": "dex.cgroup_freezer.native_package_atomic.v1",
       "enabled": true,
       "required": true,
-      "detail": "native cgfreezerd FREEZE_PKG performs one live C-side package scan and freezes all current package pids in one daemon request while Dex retains token and persistent restore ownership"
+      "detail": "Rust FREEZE_SESSION scans and freezes a package in one daemon request and journals the token"
     },
     {
       "id": "dex.cgroup_freezer.native_package_kill_live_rescan.v1",
       "enabled": true,
       "required": true,
-      "detail": "when FREEZE_PKG fails, Dex orders native KILL_PKG live /proc scan+identity-verified SIGKILL, AMS force-stop, then native post-force-stop rescan before legacy Dex escalation"
+      "detail": "Rust orders ActivityManager force-stop via Binder before a live identity-checked native rescan"
     },
     {
       "id": "dex.cgroup_freezer.native_thaw_uid_emergency.v1",
@@ -1069,12 +1057,6 @@
       "detail": "ProcessObserver refreshes the active primary app-scope cgroup token instead of opening/stopping a separate cgroup token while backup/restore payload work is still running"
     },
     {
-      "id": "dex.process_observer.wake_block_stop_defer_to_app_scope.v1",
-      "enabled": true,
-      "required": true,
-      "detail": "processObserver wake-block restore is deferred while a primary backup/restore cgroup app-scope token is still active; the primary cgroup final release restores deferred wake-block package state after THAW_UID"
-    },
-    {
       "id": "dex.cgroup_freezer.daemon_parent_control.v1",
       "enabled": true,
       "required": true,
@@ -1096,13 +1078,13 @@
       "id": "dex.cgroup_freezer.v1_fallback_optional.v1",
       "enabled": true,
       "required": true,
-      "detail": "optional native cgfreezerd cgroup v1 freezer fallback for older Android/kernel devices when cgroup v2 per-pid freezer is unavailable; Dex lifecycle/state semantics remain unchanged"
+      "detail": "The native coordinator supports cgroup v1 devices lacking a v2 per-PID freezer"
     },
     {
       "id": "dex.cgroup_freezer.native_scan_package_optional.v1",
       "enabled": true,
       "required": true,
-      "detail": "cgroup freezer can use optional native cgfreezer scan-package for low-overhead /proc package pid scanning, with Java fallback"
+      "detail": "The native coordinator scans live package processes in /proc"
     },
     {
       "id": "dex.cgroup_freezer.cgroup_first_no_suspend.v1",
@@ -1135,12 +1117,6 @@
       "detail": "wake-block persistent restore validates expected user/package with owner/wake token to prevent cross-session token collision mismatch"
     },
     {
-      "id": "dex.app_wake_block.token_epoch.v1",
-      "enabled": true,
-      "required": true,
-      "detail": "wake-block token seed includes process time/pid epoch to reduce token reuse after daemon restart"
-    },
-    {
       "id": "dex.process_observer.token_epoch.v1",
       "enabled": true,
       "required": true,
@@ -1169,12 +1145,6 @@
       "enabled": true,
       "required": true,
       "detail": "single package kill guard with before/after alive-pid verification"
-    },
-    {
-      "id": "dex.app_wake_block.v1",
-      "enabled": true,
-      "required": true,
-      "detail": "short-window force-stop/AppOps/standby-bucket wake block with snapshot+restore token"
     },
     {
       "id": "dex.app_wake_block.restore.v1",
@@ -1240,7 +1210,7 @@
       "id": "dex.daemon_supervisor.watchdog.v1",
       "enabled": true,
       "required": true,
-      "detail": "external Dex watchdog can restart killed root-side daemons while owner process is alive"
+      "detail": "Rust watchdog restarts root-side Dex daemons while the original owner is alive"
     },
     {
       "id": "dex.http_util.get.v1",
@@ -1354,7 +1324,7 @@
       "id": "appstate.localization.dex.v1",
       "enabled": true,
       "required": true,
-      "detail": "permission+appops+mode+special-cn;raw-fields-preserved"
+      "detail": "Dex compatible batch display labels from Rust for permissions, AppOps, modes and special access"
     },
     {
       "id": "appstate.localization.raw_plus_cn.v1",
@@ -1673,18 +1643,6 @@
       "enabled": true,
       "required": true,
       "detail": "AppOps/restriction facts are queried in Dex snapshots; shell only consumes facts"
-    },
-    {
-      "id": "dex.process_observer.integrated_wake_block.v1",
-      "enabled": true,
-      "required": true,
-      "detail": "processObserver action suffixes *-appops/*-restricted start wake-block internally and restore on observer stop"
-    },
-    {
-      "id": "dex.process_observer.action_wake_suffix.v1",
-      "enabled": true,
-      "required": true,
-      "detail": "guard-stop-restricted/guard-kill-restricted single-command observer+wake-block syntax"
     },
     {
       "id": "webdav.deep_policy_table.dex.v1",
@@ -2074,7 +2032,7 @@
       "id": "hiddenapi.daemon.af_unix.v1",
       "enabled": true,
       "required": true,
-      "detail": "getPackageUid+getInstallSourceInfo+installSessionCreate+installSessionCommit+forceStopPackageBatch"
+      "detail": "getPackageUid+getInstallSourceInfo+forceStopPackageBatch"
     },
     {
       "id": "hiddenapi.force_stop_package_batch.daemon.v1",
@@ -2087,24 +2045,6 @@
       "enabled": true,
       "required": true,
       "detail": "ping+forceStopPackageBatch-body-returned-on-socket"
-    },
-    {
-      "id": "hiddenapi.install_session.hybrid_write.v1",
-      "enabled": true,
-      "required": true,
-      "detail": "createSession=PlayUID;write=root;commit=PlayUID"
-    },
-    {
-      "id": "hiddenapi.install_session.batch",
-      "enabled": false,
-      "required": false,
-      "detail": "removed; use installSessionCreate/installSessionCommit"
-    },
-    {
-      "id": "hiddenapi.install_precheck_apks",
-      "enabled": false,
-      "required": false,
-      "detail": "removed; root pm install-write path does not need Play-readable APK precheck"
     },
     {
       "id": "hiddenapi.hot_cli_removed.v1",
@@ -2203,7 +2143,6 @@
       "dex.process_observer.taskstack_package_guard.v1",
       "dex.app_wake_block.persistent_restore.v1",
       "dex.app_wake_block.cleanup_restore_failed_retain_state.v1",
-      "dex.app_wake_block.snapshot_unsafe_refuse_apply.v1",
       "dex.daemon.read_exactly.body_limit.v1",
       "dex.uid_net_block.persistent_restore.v1",
       "dex.uid_net_block.cleanup_restore_failed_retain_state.v1",
@@ -2322,7 +2261,6 @@
       "dex.process_observer.taskstack_package_guard.v1",
       "dex.app_wake_block.persistent_restore.v1",
       "dex.app_wake_block.cleanup_restore_failed_retain_state.v1",
-      "dex.app_wake_block.snapshot_unsafe_refuse_apply.v1",
       "dex.daemon.read_exactly.body_limit.v1",
       "dex.uid_net_block.persistent_restore.v1",
       "dex.uid_net_block.cleanup_restore_failed_retain_state.v1",
@@ -2518,7 +2456,6 @@
       "dex.process_observer.batch_stop_summary_tsv.v1",
       "dex.app_wake_block.persistent_restore.v1",
       "dex.app_wake_block.cleanup_restore_failed_retain_state.v1",
-      "dex.app_wake_block.snapshot_unsafe_refuse_apply.v1",
       "dex.uid_net_block.persistent_restore.v1",
       "dex.uid_net_block.cleanup_restore_failed_retain_state.v1",
       "dex.cgroup_freezer.lifecycle.v1",
@@ -2527,7 +2464,6 @@
       "dex.cgroup_freezer.primary_app_scope_package_freeze.v1",
       "dex.cgroup_freezer.primary_app_scope_refresh.v1",
       "dex.process_observer.primary_cgroup_refresh.v1",
-      "dex.process_observer.wake_block_stop_defer_to_app_scope.v1",
       "dex.cgroup_freezer.native_package_kill_live_rescan.v1",
       "dex.cgroup_freezer.native_thaw_uid_emergency.v1",
       "dex.cgroup_freezer.daemon_parent_control.v1",

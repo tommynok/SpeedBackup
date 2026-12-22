@@ -3,12 +3,8 @@ name: Android checks and build
 on:
   push:
     branches: [master]
-    paths-ignore:
-      - '**.md'
   pull_request:
     branches: [master]
-    paths-ignore:
-      - '**.md'
   workflow_dispatch:
 
 permissions:
@@ -20,7 +16,7 @@ concurrency:
 
 jobs:
   source-checks:
-    name: Source, shell syntax and runtime SHA
+    name: Source, Gradle wrappers and runtime SHA
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -32,20 +28,18 @@ jobs:
           python-version: '3.13'
       - name: Verify bundled upstream sources
         run: python -X utf8 restore_upstream.py --check
-      - name: Install mksh
-        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y mksh
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
           java-version: '21'
       - name: Check source and committed tools
-        run: python ci/check_repository.py check --shells --source-only
+        run: python ci/check_repository.py check --gradle-wrappers
       - name: Check restore inventory failure boundaries
         run: python ci/test_restore_inventory.py
       - name: Check shared OpenCC profiles
         run: python ci/test_opencc_profiles.py
       - name: Check literal configuration language preservation
-        run: python ci/test_language.py
+        run: python tests/native_language_test.py
       - name: Check discovery credentials across share selection
         run: python ci/test_discovery_credentials.py
       - name: Check capacity display rounding
@@ -54,13 +48,12 @@ jobs:
         run: python ci/test_timeline_paths.py
       - name: Check release signing continuity
         run: python ci/test_release_signing.py
-      - name: Check shell menu mode dispatch
+      - name: Check native menu mode dispatch
         run: python tests/web_menu_mode_test.py
 
   android-build:
     name: Android arm64 Dex and Rust
     needs: source-checks
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[build]'))
     runs-on: windows-2022
     timeout-minutes: 45
     defaults:
@@ -84,29 +77,13 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-            webview/.gradle
-          key: gradle-windows-jdk21-${{ hashFiles('dex/**/*.gradle.kts', 'dex/**/*.toml', 'dex/**/gradle-wrapper.properties', 'webview/**/*.gradle.kts', 'webview/**/gradle-wrapper.properties') }}
+          key: gradle-windows-jdk21-${{ hashFiles('dex/**/*.gradle.kts', 'dex/**/*.toml', 'dex/**/gradle-wrapper.properties', 'webview/**/*.gradle.kts', 'webview/**/*.toml', 'webview/**/gradle-wrapper.properties') }}
           restore-keys: gradle-windows-jdk21-
-      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
-        with:
-          path: ~/AppData/Local/SpeedBackup/CargoCache
-          key: cargo-windows-${{ hashFiles('rust/Cargo.lock', 'rust-toolchain.toml', 'ci/toolchain.json') }}
-          restore-keys: cargo-windows-
       - name: Build and package checked Android artifacts
-        env:
-          SPEEDBACKUP_SIGNING_P12_B64: ${{ secrets.SPEEDBACKUP_SIGNING_P12_B64 }}
-          SPEEDBACKUP_SIGNING_PASSWORD: ${{ secrets.SPEEDBACKUP_SIGNING_PASSWORD }}
         run: |
           New-Item -ItemType Directory -Path ci-output -Force | Out-Null
           & pwsh -NoProfile -File ./ci/build_android.ps1 *>&1 | Tee-Object -FilePath ci-output/build.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Stop Gradle daemons before cache save
-        if: always()
-        run: |
-          $ErrorActionPreference = 'Continue'
-          if (Test-Path ./dex/gradlew.bat) { & ./dex/gradlew.bat -p dex --stop *> $null }
-          if (Test-Path ./webview/gradlew.bat) { & ./webview/gradlew.bat -p webview --stop *> $null }
-          $global:LASTEXITCODE = 0
       - name: Upload verified Android APK
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:

@@ -271,7 +271,7 @@ object AppStateUtil {
         println("  settingsGet USER_ID secure|global|system KEY")
         println("  settingsPut USER_ID secure|global|system KEY VALUE")
         println("  frameworkFacts USER_ID PACKAGE...|--stdin")
-        println("  deviceFacts [USER_ID]   # Dex 內建 Device_List，輸出原始機型 + 中文機型")
+        println("  deviceFacts [USER_ID]   # Rust 內建 Device_List，輸出原始機型 + 中文機型")
         println("  restoreAppStateBatch USER_ID --stdin|--file=SNAPSHOT_NDJSON")
         println("  verifyAppStateBatch USER_ID --stdin|--file=SNAPSHOT_NDJSON")
         println("  daemonunix SOCKET_PATH [idleTimeoutSec] [ownerPid]")

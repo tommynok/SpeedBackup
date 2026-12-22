@@ -71,10 +71,11 @@ final class NativeApi implements AutoCloseable {
     }
 
     private String request(String route, String body, long knownRevision) throws IOException {
-        if (route == null || !route.matches("[a-z][a-z0-9-]{0,63}"))
+        if (route == null || (!route.matches("[a-z][a-z0-9-]{0,63}") &&
+                !(body==null && route.matches("schedule-history-log[?]id=[0-9]{13}-[a-fA-F0-9-]{36}&filter=(all|errors|logs)&offset=[0-9]{1,8}&limit=[0-9]{1,4}"))))
             throw new IllegalArgumentException("Invalid API route");
         final boolean trace = android.util.Log.isLoggable("SpeedBackupTiming", android.util.Log.DEBUG);
-        if (trace) android.os.Trace.beginSection("NativeApi." + route);
+        if (trace) android.os.Trace.beginSection("NativeApi." + route.split("[?]",2)[0]);
         try {
             return requestUntraced(route, body, knownRevision);
         } finally {
@@ -95,9 +96,10 @@ final class NativeApi implements AutoCloseable {
             connection.setInstanceFollowRedirects(false);
             connection.setUseCaches(false);
             boolean monitor = "process-monitor".equals(route);
-            int responseLimit = monitor ? 65536 : MAX_BYTES;
-            connection.setConnectTimeout(monitor ? 2000 : 18000);
-            connection.setReadTimeout(monitor ? 2000 : 18000);
+            boolean bounded = monitor || "diagnostic".equals(route);
+            int responseLimit = bounded ? 65536 : MAX_BYTES;
+            connection.setConnectTimeout(bounded ? 2000 : 18000);
+            connection.setReadTimeout(bounded ? 2000 : 18000);
             connection.setRequestProperty("X-SpeedBackup-Token", token);
             connection.setRequestProperty("Content-Type", "text/plain;charset=UTF-8");
             if ("sizes".equals(route)) connection.setRequestProperty("X-Size-Wait","1");
@@ -126,6 +128,7 @@ final class NativeApi implements AutoCloseable {
             }
             return text;
         } catch (IOException e) {
+            if(e instanceof UnixHttpConnection.RequestCancelled)throw e;
             java.util.function.Consumer<String> sink=diagnostic;
             if(sink!=null&&!"diagnostic".equals(route))try{sink.accept("native-transport:"+route+":"+(e instanceof UnixHttpConnection.TransportFailure?((UnixHttpConnection.TransportFailure)e).detail:e instanceof ApiFailure?Integer.toString(((ApiFailure)e).status):e.getClass().getSimpleName()));}catch(RuntimeException ignored){}
             throw e;
@@ -137,10 +140,27 @@ final class NativeApi implements AutoCloseable {
         }
     }
 
+    // Match the native socket contract. Keep detailed transport reports on
+    // Binder; never send free-form messages or credentials to the HTTP route.
+    static String diagnosticFrame(String event) {
+        if (event.startsWith("native-transport:")) return null;
+        String frame;
+        if (event.startsWith("native-")) frame = event;
+        else if (event.startsWith("backup-stats:") || event.startsWith("health-refresh:")
+                || event.startsWith("discovery-verify:") || event.startsWith("discovery-save:"))
+            frame = "native-health:" + event;
+        else return null;
+        if (frame.length() > 128) return null;
+        frame = frame.replace('_', '-');
+        return frame.matches("native-[A-Za-z0-9:-]+") ? frame : null;
+    }
+
     // Refresh requests verification; it must not gate observation of existing metadata.
     void observeRemoteHealth(java.util.function.Consumer<String> event) throws IOException {
         try { post("remote-refresh", ""); }
         catch(IOException error) {
+            if (error instanceof UnixHttpConnection.RequestCancelled) throw error;
+            synchronized (this) { if (closed) throw error; }
             if(diagnostic!=null)diagnostic.accept("health-refresh:"+error.getClass().getSimpleName());
         }
         remoteHealth(event);

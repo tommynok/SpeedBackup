@@ -1,0 +1,902 @@
+diff --git a/auth/credentials/credentials_krb5.c b/auth/credentials/credentials_krb5.c
+--- a/auth/credentials/credentials_krb5.c
++++ b/auth/credentials/credentials_krb5.c
+@@ -621,8 +621,13 @@
+ 
+ 	if (!ccache_name) {
+ 		if (lpcfg_parm_bool(lp_ctx, NULL, "credentials", "krb5_cc_file", false)) {
++#ifdef __ANDROID__
++			ccache_name = talloc_asprintf(ccc, "FILE:%s/krb5_cc_samba_%u_%p",
++						      tmpdir(), (unsigned int)getpid(), ccc);
++#else
+ 			ccache_name = talloc_asprintf(ccc, "FILE:/tmp/krb5_cc_samba_%u_%p",
+ 						      (unsigned int)getpid(), ccc);
++#endif
+ 			if (ccache_name == NULL) {
+ 				talloc_free(ccc);
+ 				(*error_string) = strerror(ENOMEM);
+diff --git a/buildtools/wafsamba/samba_install.py b/buildtools/wafsamba/samba_install.py
+--- a/buildtools/wafsamba/samba_install.py
++++ b/buildtools/wafsamba/samba_install.py
+@@ -205,6 +205,9 @@
+ 
+     link_target = os.path.join(blddir, link_target)
+ 
++    if not os.path.exists(libpath):
++        return
++
+     if os.path.lexists(link_target):
+         if os.path.islink(link_target) and os.readlink(link_target) == libpath:
+             return
+@@ -228,7 +231,16 @@
+     if not self.link_task.outputs or not self.link_task.outputs[0]:
+         raise Errors.WafError('no outputs found for %s in symlink_bin' % self.name)
+     binpath = self.link_task.outputs[0].abspath(self.env)
++    if not os.path.exists(binpath):
++        return
+     bldpath = os.path.join(self.bld.env.BUILD_DIRECTORY, self.link_task.outputs[0].name)
++
++    if (getattr(self, 'samba_use_hostcc', False) or self.name in ('compile_et', 'asn1_compile')) and os.path.exists(binpath + '.exe'):
++        import shutil
++        if os.path.lexists(bldpath):
++            os.unlink(bldpath)
++        shutil.copyfile(binpath + '.exe', bldpath + '.exe')
++        return
+ 
+     if os.path.lexists(bldpath):
+         if os.path.islink(bldpath) and os.readlink(bldpath) == binpath:
+diff --git a/buildtools/wafsamba/wafsamba.py b/buildtools/wafsamba/wafsamba.py
+--- a/buildtools/wafsamba/wafsamba.py
++++ b/buildtools/wafsamba/wafsamba.py
+@@ -506,6 +506,10 @@
+     if bld.env['ENABLE_RELRO'] is True:
+         pie_ldflags.extend(TO_LIST('-Wl,-z,relro,-z,now'))
+ 
++    if binname in ('client/smbclient', 'smbd/smbd', 'samba-dcerpcd', 'rpcd_classic', 'rpcd_lsad', 'rpcd_winreg'):
++        pie_ldflags = [flag for flag in pie_ldflags if flag != '-pie']
++        pie_ldflags.extend(['-static', '-no-pie', '-Wl,--gc-sections', '-Wl,--icf=safe'])
++
+     # first create a target for building the object files for this binary
+     # by separating in this way, we avoid recompiling the C files
+     # separately for the install binary and the build binary
+@@ -547,6 +551,12 @@
+         samba_install  = install,
+         samba_ldflags  = pie_ldflags
+         )
++
++    if use_hostcc and bld.env.HOSTCC:
++        t.env = t.env.derive()
++        import shlex
++        t.env.CC = shlex.split(bld.env.HOSTCC)
++        t.env.LINK_CC = list(t.env.CC)
+ 
+     if manpages is not None and 'XSLTPROC_MANPAGES' in bld.env and bld.env['XSLTPROC_MANPAGES']:
+         bld.MANPAGES(manpages, install)
+@@ -862,6 +872,12 @@
+         samba_builtin_subsystem = None,
+         )
+ 
++    if use_hostcc and bld.env.HOSTCC:
++        t.env = t.env.derive()
++        import shlex
++        t.env.CC = shlex.split(bld.env.HOSTCC)
++        t.env.LINK_CC = list(t.env.CC)
++
+     if cflags_end is not None:
+         t.samba_cflags.extend(TO_LIST(cflags_end))
+ 
+diff --git a/dynconfig/dynconfig.c b/dynconfig/dynconfig.c
+--- a/dynconfig/dynconfig.c
++++ b/dynconfig/dynconfig.c
+@@ -82,11 +82,19 @@
+ DEFINE_DYN_CONFIG_PARAM(SBINDIR)
+ DEFINE_DYN_CONFIG_PARAM(BINDIR)
+ DEFINE_DYN_CONFIG_PARAM(CONFIGFILE) /**< Location of smb.conf file. **/
++#if defined(__ANDROID__)
++#undef LOGFILEBASE
++#define LOGFILEBASE "/data/adb/smbdwebui/runtime/log"
++#endif
+ DEFINE_DYN_CONFIG_PARAM(LOGFILEBASE) /** Log file directory. **/
+ DEFINE_DYN_CONFIG_PARAM(LMHOSTSFILE) /** Statically configured LanMan hosts. **/
+ DEFINE_DYN_CONFIG_PARAM(CODEPAGEDIR)
+ DEFINE_DYN_CONFIG_PARAM(LIBDIR)
+ DEFINE_DYN_CONFIG_PARAM(MODULESDIR)
++#if defined(__ANDROID__)
++#undef SAMBA_LIBEXECDIR
++#define SAMBA_LIBEXECDIR "/data/adb/modules/smbdwebui/bin"
++#endif
+ DEFINE_DYN_CONFIG_PARAM(SAMBA_LIBEXECDIR)
+ DEFINE_DYN_CONFIG_PARAM(SHLIBEXT)
+ DEFINE_DYN_CONFIG_PARAM(LOCKDIR)
+diff --git a/lib/cmdline/cmdline.c b/lib/cmdline/cmdline.c
+--- a/lib/cmdline/cmdline.c
++++ b/lib/cmdline/cmdline.c
+@@ -1121,6 +1121,12 @@
+ 					"Failed to set parse authentication file!\n");
+ 				exit(1);
+ 			}
++			/* -A always means an explicit identity, including DFS reconnects. */
++			if (cli_credentials_is_anonymous(creds) ||
++			    setenv("SB_SMB_REQUIRE_IDENTITY", "1", 1) != 0) {
++				fprintf(stderr, "session setup failed: NT_STATUS_LOGON_FAILURE\n");
++				exit(1);
++			}
+ 			skip_password_callback = true;
+ 		}
+ 		break;
+diff --git a/lib/replace/replace.c b/lib/replace/replace.c
+--- a/lib/replace/replace.c
++++ b/lib/replace/replace.c
+@@ -33,11 +33,11 @@
+ #include "system/locale.h"
+ #include "system/wait.h"
+ 
+-#ifdef HAVE_SYS_SYSCALL_H
++#if defined(HAVE_SYS_SYSCALL_H) && !defined(_SAMBA_HOSTCC_)
+ #include <sys/syscall.h>
+ #endif
+ 
+-#ifdef HAVE_SYS_PRCTL_H
++#if defined(HAVE_SYS_PRCTL_H) && !defined(_SAMBA_HOSTCC_)
+ #include <sys/prctl.h>
+ #endif
+ 
+@@ -1230,7 +1230,7 @@
+ 			    size_t len,
+ 			    unsigned int flags)
+ {
+-# ifdef HAVE_SYSCALL_COPY_FILE_RANGE
++# if defined(HAVE_SYSCALL_COPY_FILE_RANGE) && !defined(_SAMBA_HOSTCC_)
+ 	return syscall(__NR_copy_file_range,
+ 		       fd_in,
+ 		       off_in,
+@@ -1244,7 +1244,7 @@
+ }
+ #endif /* HAVE_COPY_FILE_RANGE */
+ 
+-#ifdef HAVE_LINUX_IOCTL
++#if defined(HAVE_LINUX_IOCTL) && !defined(_SAMBA_HOSTCC_)
+ # include <linux/fs.h>
+ # include <sys/ioctl.h>
+ #endif
+@@ -1255,7 +1255,7 @@
+ 			 off_t dst_off,
+ 			 off_t to_copy)
+ {
+-#ifdef HAVE_LINUX_IOCTL
++#if defined(HAVE_LINUX_IOCTL) && !defined(_SAMBA_HOSTCC_)
+ 	struct file_clone_range cr;
+ 
+ 	cr = (struct file_clone_range) {
+diff --git a/lib/replace/replace.h b/lib/replace/replace.h
+--- a/lib/replace/replace.h
++++ b/lib/replace/replace.h
+@@ -30,6 +30,13 @@
+ 
+ #ifndef NO_CONFIG_H
+ #include "config.h"
++#endif
++
++#ifdef __ANDROID__
++#undef HAVE_DLOPEN
++#undef HAVE_DLSYM
++#undef HAVE_DLERROR
++#undef HAVE_DLCLOSE
+ #endif
+ 
+ #ifdef HAVE_STANDARDS_H
+@@ -197,7 +204,7 @@
+ #include <stddef.h>
+ #endif
+ 
+-#ifdef HAVE_LINUX_TYPES_H
++#if defined(HAVE_LINUX_TYPES_H) && !defined(_SAMBA_HOSTCC_)
+ /*
+  * This is needed as some broken header files require this to be included early
+  */
+diff --git a/lib/replace/system/filesys.h b/lib/replace/system/filesys.h
+--- a/lib/replace/system/filesys.h
++++ b/lib/replace/system/filesys.h
+@@ -243,7 +243,7 @@
+ 
+ #endif /* !defined(HAVE_XATTR_XATTR) || defined(XATTR_ADDITIONAL_OPTIONS) */
+ 
+-#ifdef HAVE_LINUX_OPENAT2_H
++#if defined(HAVE_LINUX_OPENAT2_H) && !defined(_SAMBA_HOSTCC_)
+ #include <linux/openat2.h>
+ #else /* ! HAVE_LINUX_OPENAT2_H */
+ /* how->resolve flags for openat2(2). */
+diff --git a/lib/replace/system/network.h b/lib/replace/system/network.h
+--- a/lib/replace/system/network.h
++++ b/lib/replace/system/network.h
+@@ -43,7 +43,7 @@
+ #include <sys/un.h>
+ #endif
+ 
+-#ifdef HAVE_PACKETSOCKET
++#if defined(HAVE_PACKETSOCKET) && !defined(_SAMBA_HOSTCC_)
+ #include <linux/if_packet.h>
+ #endif
+ 
+diff --git a/lib/replace/wscript b/lib/replace/wscript
+--- a/lib/replace/wscript
++++ b/lib/replace/wscript
+@@ -954,7 +954,7 @@
+ 
+     REPLACE_SOURCE = REPLACE_HOSTCC_SOURCE
+ 
+-    if not bld.CONFIG_SET('HAVE_DLOPEN'):        REPLACE_SOURCE += ' dlfcn.c'
++    REPLACE_SOURCE += ' dlfcn.c'  # Also supplies static Android loader fallbacks.
+     if not bld.CONFIG_SET('HAVE_POLL'):          REPLACE_SOURCE += ' poll.c'
+ 
+     if not bld.CONFIG_SET('HAVE_SOCKETPAIR'):    REPLACE_SOURCE += ' socketpair.c'
+diff --git a/lib/socket/interfaces.c b/lib/socket/interfaces.c
+--- a/lib/socket/interfaces.c
++++ b/lib/socket/interfaces.c
+@@ -168,7 +168,11 @@
+ 	if (ret == -1) {
+ 		goto done;
+ 	}
++#ifdef __ANDROID__
++	*speed = (((uint64_t)ecmd.speed_hi << 16) | ecmd.speed) * 1000 * 1000;
++#else
+ 	*speed = ((uint64_t)ethtool_cmd_speed(&ecmd)) * 1000 * 1000;
++#endif
+ 
+ done:
+ 	(void)close(fd);
+diff --git a/lib/util/overflow.h b/lib/util/overflow.h
+--- a/lib/util/overflow.h
++++ b/lib/util/overflow.h
+@@ -51,7 +51,13 @@
+ * @return True  pointer would over flow
+ *         False pointer would not overflow
+ */
++#if defined(__ANDROID__) && defined(__aarch64__)
++#define ptr_overflow(ptr, offset, type) \
++    ((uintptr_t)(offset) > (((UINTPTR_MAX >> 8) - \
++        ((uintptr_t)(ptr) & (UINTPTR_MAX >> 8))) / sizeof(type)))
++#else
+ #define ptr_overflow(ptr, offset, type) \
+ 	offset_outside_range((ptr), ((type*)INTPTR_MAX), (offset))
++#endif
+ 
+ #endif
+diff --git a/lib/util/util.c b/lib/util/util.c
+--- a/lib/util/util.c
++++ b/lib/util/util.c
+@@ -64,7 +64,11 @@
+ 	char *p;
+ 	if ((p = getenv("TMPDIR")))
+ 		return p;
++#ifdef __ANDROID__
++	return "/data/local/tmp";
++#else
+ 	return "/tmp";
++#endif
+ }
+ 
+ 
+diff --git a/lib/util/util_pw.c b/lib/util/util_pw.c
+--- a/lib/util/util_pw.c
++++ b/lib/util/util_pw.c
+@@ -36,8 +36,8 @@
+ 	size_t len = 0;
+ 
+ 	len += strlen(from->pw_name)+1;
+-	len += strlen(from->pw_passwd)+1;
+-	len += strlen(from->pw_gecos)+1;
++	len += strlen((from->pw_passwd != NULL ? from->pw_passwd : "*"))+1;
++	len += strlen((from->pw_gecos != NULL ? from->pw_gecos : ""))+1;
+ 	len += strlen(from->pw_dir)+1;
+ 	len += strlen(from->pw_shell)+1;
+ 
+@@ -48,10 +48,10 @@
+ 	}
+ 
+ 	ret->pw_name = talloc_strdup(ret, from->pw_name);
+-	ret->pw_passwd = talloc_strdup(ret, from->pw_passwd);
++	ret->pw_passwd = talloc_strdup(ret, (from->pw_passwd != NULL ? from->pw_passwd : "*"));
+ 	ret->pw_uid = from->pw_uid;
+ 	ret->pw_gid = from->pw_gid;
+-	ret->pw_gecos = talloc_strdup(ret, from->pw_gecos);
++	ret->pw_gecos = talloc_strdup(ret, (from->pw_gecos != NULL ? from->pw_gecos : ""));
+ 	ret->pw_dir = talloc_strdup(ret, from->pw_dir);
+ 	ret->pw_shell = talloc_strdup(ret, from->pw_shell);
+ 
+diff --git a/source3/client/client.c b/source3/client/client.c
+--- a/source3/client/client.c
++++ b/source3/client/client.c
+@@ -1032,9 +1032,25 @@
+ 	int *pfd = (int *)priv;
+ 	ssize_t rc;
+ 
+-	rc = writefile(*pfd, buf, n);
+-	if (rc == -1) {
+-		return map_nt_error_from_unix(errno);
++	/* A pipe write may return a positive short count. cli_pull treats a
++	 * successful callback as consumption of the entire buffer. */
++	while (n != 0) {
++		rc = writefile(*pfd, buf, n);
++		if (rc < 0 && errno == EINTR) {
++			continue;
++		}
++		if (rc < 0) {
++			return map_nt_error_from_unix(errno);
++		}
++		if (rc == 0 || (size_t)rc > n) {
++			return NT_STATUS_IO_DEVICE_ERROR;
++		}
++		if ((size_t)rc < n && getenv("SPEEDBACKUP_SMB_DATA_DIAG") != NULL) {
++			d_fprintf(stderr, "SB_SMB_LOCAL_SHORT_WRITE expected=%zu written=%zd\n",
++				  n, rc);
++		}
++		buf += rc;
++		n -= (size_t)rc;
+ 	}
+ 	return NT_STATUS_OK;
+ }
+@@ -1120,7 +1136,7 @@
+ 		return 1;
+ 	}
+ 
+-	DEBUG(1,("getting file %s of size %.0f as %s ",
++	DEBUG(2,("getting file %s of size %.0f as %s ",
+ 		 rname, (double)size, lname));
+ 
+ 	status = cli_pull(targetcli, fnum, start, size, io_bufsize,
+@@ -1145,7 +1161,13 @@
+ 		close(handle);
+ 	}
+ 
+-	if (archive_level >= 2 && (attr & FILE_ATTRIBUTE_ARCHIVE)) {
++	if (!reget && nread != size) {
++		d_fprintf(stderr, "SMB download length mismatch: expected=%jd read=%jd\n",
++			  (intmax_t)size, (intmax_t)nread);
++		rc = 1;
++	}
++
++	if (rc == 0 && archive_level >= 2 && (attr & FILE_ATTRIBUTE_ARCHIVE)) {
+ 		cli_setatr(cli, rname, attr & ~(uint32_t)FILE_ATTRIBUTE_ARCHIVE, 0);
+ 	}
+ 
+@@ -1158,7 +1180,7 @@
+ 		get_total_time_ms += this_time;
+ 		get_total_size += nread;
+ 
+-		DEBUG(1,("(%3.1f KiloBytes/sec) (average %3.1f KiloBytes/sec)\n",
++		DEBUG(2,("(%3.1f KiloBytes/sec) (average %3.1f KiloBytes/sec)\n",
+ 			 nread / (1.024*this_time + 1.0e-4),
+ 			 get_total_size / (1.024*get_total_time_ms)));
+ 	}
+@@ -1926,7 +1948,7 @@
+ 		return 1;
+ 	}
+ 
+-	DEBUG(1,("putting file %s as %s ",lname,
++	DEBUG(2,("putting file %s as %s ",lname,
+ 		 rname));
+ 
+ 	setvbuf(f, NULL, _IOFBF, io_bufsize);
+@@ -1934,8 +1956,37 @@
+ 	state.f = f;
+ 	state.nread = 0;
+ 
+-	status = cli_push(targetcli, fnum, 0, 0, io_bufsize, push_source,
+-			  &state);
++	/* Only non-seekable FIFO input uses the smaller producer read window.
++	 * Regular files, downloads and other cli_push callers retain upstream
++	 * behavior. In particular, iosize alone never caps a source chunk.
++	 */
++	{
++		struct stat input_stat;
++		size_t chunk_limit = 0;
++		size_t window = io_bufsize;
++		if (fstat(fileno(f), &input_stat) == 0 &&
++		    S_ISFIFO(input_stat.st_mode)) {
++			int configured = lp_parm_int(-1, "client", "pipe write size", 262144);
++			int configured_window = lp_parm_int(-1, "client", "pipe write window", 8388608);
++			/* Zero explicitly selects the unmodified upstream transfer. */
++			if (configured >= 65536 && configured <= 1048576 &&
++			    configured_window >= configured && configured_window <= 16777216) {
++				chunk_limit = configured;
++				if (window == 0) {
++					window = configured_window;
++				}
++			}
++			DEBUG(3, ("pipe upload: source chunk limit=%zu window=%zu\n",
++				  chunk_limit, window));
++		}
++		status = cli_push_chunked(targetcli, fnum, 0, 0, window,
++					chunk_limit, push_source, &state);
++	}
++	/* A local read error is not successful EOF, even if writes succeeded. */
++	if (ferror(f)) {
++		d_fprintf(stderr, "Error reading local upload source\n");
++		rc = 1;
++	}
+ 	if (!NT_STATUS_IS_OK(status)) {
+ 		d_fprintf(stderr, "cli_push returned %s\n", nt_errstr(status));
+ 		rc = 1;
+@@ -1964,7 +2015,7 @@
+ 		put_total_time_ms += this_time;
+ 		put_total_size += state.nread;
+ 
+-		DEBUG(1,("(%3.1f kB/s) (average %3.1f kB/s)\n",
++		DEBUG(2,("(%3.1f kB/s) (average %3.1f kB/s)\n",
+ 			 state.nread / (1.024*this_time + 1.0e-4),
+ 			 put_total_size / (1.024*put_total_time_ms)));
+ 	}
+@@ -6167,8 +6218,35 @@
+  Process commands on stdin.
+ ****************************************************************************/
+ 
++#include <poll.h>
++
++static int speedbackup_rpc_commands(const char *token)
++{
++ char line[4097]; unsigned long seq=0; int rc=1;
++ struct pollfd fds[2]={{0,POLLIN,0},{198,POLLIN,0}};
++ if (fcntl(198,F_GETFD) < 0) return 125;
++ setvbuf(stdin,NULL,_IONBF,0);
++ if (strlen(token) != 32 || strspn(token,"0123456789abcdef") != 32) return 125;
++ for (;;) {
++  int ready;
++  do { ready=poll(fds,2,-1); } while (ready<0 && errno==EINTR);
++  if (ready<0 || fds[1].revents || (fds[0].revents & (POLLERR|POLLNVAL))) return 125;
++  if (!(fds[0].revents & POLLIN) || fgets(line,sizeof(line),stdin)==NULL) break;
++  size_t n=strlen(line);
++  if (!n || line[n-1]!='\n') return 125;
++  line[n-1]=0;
++  rc=process_command_string(talloc_tos(),line);
++  fflush(NULL);
++  d_printf("\nSBRPC1:%s:%lu:%d\n",token,++seq,rc);
++  fflush(stdout);
++ }
++ return rc;
++}
++
+ static int process_stdin(void)
+ {
++	const char *sb_token=getenv("SPEEDBACKUP_SMB_RPC_TOKEN");
++	if (sb_token != NULL) return speedbackup_rpc_commands(sb_token);
+ 	TALLOC_CTX *frame = talloc_stackframe();
+ 	int rc = 0;
+ 
+@@ -6315,7 +6393,7 @@
+ 	}
+ 
+ 	if (lp_client_min_protocol() > PROTOCOL_NT1) {
+-		d_printf("SMB1 disabled -- no workgroup available\n");
++		DEBUG(2, ("SMB1 disabled -- no workgroup available\n"));
+ 		goto out;
+ 	}
+ 
+diff --git a/source3/lib/cleanupdb.c b/source3/lib/cleanupdb.c
+--- a/source3/lib/cleanupdb.c
++++ b/source3/lib/cleanupdb.c
+@@ -38,7 +38,7 @@
+ 	static struct tdb_wrap *db;
+ 	char *db_path = NULL;
+ 	int tdbflags = TDB_INCOMPATIBLE_HASH | TDB_CLEAR_IF_FIRST |
+-		TDB_MUTEX_LOCKING;
++		(tdb_runtime_check_for_robust_mutexes() ? TDB_MUTEX_LOCKING : 0);
+ 
+ 	if (db != NULL) {
+ 		return db;
+diff --git a/source3/lib/dumpcore.c b/source3/lib/dumpcore.c
+--- a/source3/lib/dumpcore.c
++++ b/source3/lib/dumpcore.c
+@@ -320,7 +320,7 @@
+ 		}
+ 	}
+ 
+-	umask(~(0700));
++	umask(0077);
+ 	dbgflush();
+ 
+ #if defined(HAVE_PRCTL) && defined(PR_SET_DUMPABLE)
+diff --git a/source3/lib/gencache.c b/source3/lib/gencache.c
+--- a/source3/lib/gencache.c
++++ b/source3/lib/gencache.c
+@@ -71,7 +71,7 @@
+ {
+ 	char* cache_fname = NULL;
+ 	int open_flags = O_RDWR|O_CREAT;
+-	int tdb_flags = TDB_INCOMPATIBLE_HASH|TDB_NOSYNC|TDB_MUTEX_LOCKING;
++	int tdb_flags = TDB_INCOMPATIBLE_HASH|TDB_NOSYNC|(tdb_runtime_check_for_robust_mutexes() ? TDB_MUTEX_LOCKING : 0);
+ 	int hash_size;
+ 
+ 	/* skip file open if it's already opened */
+diff --git a/source3/libsmb/cliconnect.c b/source3/libsmb/cliconnect.c
+--- a/source3/libsmb/cliconnect.c
++++ b/source3/libsmb/cliconnect.c
+@@ -26,6 +26,7 @@
+ #include "libads/ads_status.h"
+ #include "libsmb/namequery.h"
+ #include "../libcli/auth/libcli_auth.h"
++#include "libcli/smb/smb2_constants.h"
+ #include "auth/credentials/credentials.h"
+ #include "auth/gensec/gensec.h"
+ #include "auth/ntlmssp/ntlmssp.h"
+@@ -833,6 +834,13 @@
+ 
+ 	state->is_anonymous = cli_credentials_is_anonymous(state->auth_generic->credentials);
+ 
++	if (getenv("SB_SMB_REQUIRE_IDENTITY") != NULL &&
++	    (state->is_anonymous ||
++	     smbXcli_conn_protocol(cli->conn) < PROTOCOL_SMB2_02)) {
++		tevent_req_nterror(req, NT_STATUS_LOGON_FAILURE);
++		return tevent_req_post(req, ev);
++	}
++
+ 	status = auth_generic_client_start(state->auth_generic,
+ 					   GENSEC_OID_SPNEGO);
+ 	if (tevent_req_nterror(req, status)) {
+@@ -962,6 +970,21 @@
+ 			session = state->cli->smb2.session;
+ 		} else {
+ 			session = state->cli->smb1.session;
++		}
++
++		/* Inspect SESSION_SETUP before Samba normalizes a guest login.
++		 * The convenience is_guest helper can mask flags under signing. */
++		if (getenv("SB_SMB_REQUIRE_IDENTITY") != NULL &&
++		    (session == NULL ||
++		     smbXcli_conn_protocol(state->cli->conn) < PROTOCOL_SMB2_02 ||
++		     (smb2cli_session_get_flags(session) &
++		      (SMB2_SESSION_FLAG_IS_GUEST | SMB2_SESSION_FLAG_IS_NULL)))) {
++			if (session != NULL &&
++			    smbXcli_conn_protocol(state->cli->conn) >= PROTOCOL_SMB2_02) {
++				fprintf(stderr, "SB_SMB_GUEST_REJECTED\n");
++			}
++			tevent_req_nterror(req, NT_STATUS_LOGON_FAILURE);
++			return;
+ 		}
+ 
+ 		is_guest = smbXcli_session_is_guest(session);
+diff --git a/source3/libsmb/clireadwrite.c b/source3/libsmb/clireadwrite.c
+--- a/source3/libsmb/clireadwrite.c
++++ b/source3/libsmb/clireadwrite.c
+@@ -1417,10 +1417,10 @@
+  * This API is recommended when writing a potentially large amount of data,
+  * e.g. when copying a file (or doing a 'put').
+  */
+-struct tevent_req *cli_push_send(TALLOC_CTX *mem_ctx, struct tevent_context *ev,
++static struct tevent_req *cli_push_send_chunked(TALLOC_CTX *mem_ctx, struct tevent_context *ev,
+ 				 struct cli_state *cli,
+ 				 uint16_t fnum, uint16_t mode,
+-				 off_t start_offset, size_t window_size,
++				 off_t start_offset, size_t window_size, size_t chunk_limit,
+ 				 size_t (*source)(uint8_t *buf, size_t n,
+ 						  void *priv),
+ 				 void *priv)
+@@ -1448,6 +1448,10 @@
+ 	} else {
+ 		state->chunk_size = cli_write_max_bufsize(cli, mode, 14);
+ 	}
++	/* Bound source read granularity independently of the in-flight window. */
++	if (chunk_limit != 0) {
++		state->chunk_size = MIN(state->chunk_size, chunk_limit);
++	}
+ 	if (state->chunk_size > page_size) {
+ 		state->chunk_size &= ~(page_size - 1);
+ 	}
+@@ -1479,6 +1483,18 @@
+ 	}
+ 
+ 	return req;
++}
++
++struct tevent_req *cli_push_send(TALLOC_CTX *mem_ctx, struct tevent_context *ev,
++				 struct cli_state *cli,
++				 uint16_t fnum, uint16_t mode,
++				 off_t start_offset, size_t window_size,
++				 size_t (*source)(uint8_t *buf, size_t n,
++						  void *priv),
++				 void *priv)
++{
++ return cli_push_send_chunked(mem_ctx, ev, cli, fnum, mode,
++                              start_offset, window_size, 0, source, priv);
+ }
+ 
+ static void cli_push_setup_chunks(struct tevent_req *req)
+@@ -1685,8 +1701,8 @@
+ 	return tevent_req_simple_recv_ntstatus(req);
+ }
+ 
+-NTSTATUS cli_push(struct cli_state *cli, uint16_t fnum, uint16_t mode,
+-		  off_t start_offset, size_t window_size,
++NTSTATUS cli_push_chunked(struct cli_state *cli, uint16_t fnum, uint16_t mode,
++		  off_t start_offset, size_t window_size, size_t chunk_limit,
+ 		  size_t (*source)(uint8_t *buf, size_t n, void *priv),
+ 		  void *priv)
+ {
+@@ -1709,8 +1725,8 @@
+ 		goto fail;
+ 	}
+ 
+-	req = cli_push_send(frame, ev, cli, fnum, mode, start_offset,
+-			    window_size, source, priv);
++	req = cli_push_send_chunked(frame, ev, cli, fnum, mode, start_offset,
++			    window_size, chunk_limit, source, priv);
+ 	if (req == NULL) {
+ 		status = NT_STATUS_NO_MEMORY;
+ 		goto fail;
+@@ -1724,6 +1740,15 @@
+  fail:
+ 	TALLOC_FREE(frame);
+ 	return status;
++}
++
++NTSTATUS cli_push(struct cli_state *cli, uint16_t fnum, uint16_t mode,
++		  off_t start_offset, size_t window_size,
++		  size_t (*source)(uint8_t *buf, size_t n, void *priv),
++		  void *priv)
++{
++ return cli_push_chunked(cli, fnum, mode, start_offset, window_size,
++                         0, source, priv);
+ }
+ 
+ #define SPLICE_BLOCK_SIZE 1024 * 1024
+diff --git a/source3/libsmb/proto.h b/source3/libsmb/proto.h
+--- a/source3/libsmb/proto.h
++++ b/source3/libsmb/proto.h
+@@ -961,6 +961,10 @@
+ 		  off_t start_offset, size_t window_size,
+ 		  size_t (*source)(uint8_t *buf, size_t n, void *priv),
+ 		  void *priv);
++NTSTATUS cli_push_chunked(struct cli_state *cli, uint16_t fnum, uint16_t mode,
++		  off_t start_offset, size_t window_size, size_t chunk_limit,
++		  size_t (*source)(uint8_t *buf, size_t n, void *priv),
++		  void *priv);
+ 
+ NTSTATUS cli_splice(struct cli_state *srccli, struct cli_state *dstcli,
+ 		    uint16_t src_fnum, uint16_t dst_fnum,
+diff --git a/source3/profile/profile.c b/source3/profile/profile.c
+--- a/source3/profile/profile.c
++++ b/source3/profile/profile.c
+@@ -140,7 +140,7 @@
+ 
+ 	smbprofile_state.internal.db = tdb_wrap_open(
+ 		NULL, db_name, 0,
+-		rdonly ? 0 : TDB_CLEAR_IF_FIRST|TDB_MUTEX_LOCKING,
++		rdonly ? 0 : TDB_CLEAR_IF_FIRST|(tdb_runtime_check_for_robust_mutexes() ? TDB_MUTEX_LOCKING : 0),
+ 		O_CREAT | (rdonly ? O_RDONLY : O_RDWR), 0640);
+ 	TALLOC_FREE(db_name);
+ 	if (smbprofile_state.internal.db == NULL) {
+diff --git a/source3/rpc_server/rpc_host.c b/source3/rpc_server/rpc_host.c
+--- a/source3/rpc_server/rpc_host.c
++++ b/source3/rpc_server/rpc_host.c
+@@ -3161,10 +3161,7 @@
+ 
+ 	reopen_logs();
+ 
+-	DBG_STARTUP_NOTICE("%s version %s started.\n%s\n",
+-			   progname,
+-			   samba_version_string(),
+-			   samba_copyright_string());
++	/* Android module: omit routine RPC startup banner; retain diagnostics. */
+ 
+ 	(void)winbind_off();
+ 	ok = init_guest_session_info(frame);
+diff --git a/source3/rpc_server/rpc_worker_internal.c b/source3/rpc_server/rpc_worker_internal.c
+--- a/source3/rpc_server/rpc_worker_internal.c
++++ b/source3/rpc_server/rpc_worker_internal.c
+@@ -931,10 +931,7 @@
+ 
+ 	reopen_logs();
+ 
+-	DBG_STARTUP_NOTICE("%s version %s started.\n%s\n",
+-			   progname,
+-			   samba_version_string(),
+-			   samba_copyright_string());
++	/* Android module: omit routine RPC startup banner; retain diagnostics. */
+ 
+ 	msg_ctx = global_messaging_context();
+ 	if (msg_ctx == NULL) {
+diff --git a/source3/rpc_server/wscript_build b/source3/rpc_server/wscript_build
+--- a/source3/rpc_server/wscript_build
++++ b/source3/rpc_server/wscript_build
+@@ -142,9 +142,13 @@
+                     source='rpc_config.c',
+                     deps='talloc')
+ 
++bld.SAMBA3_SUBSYSTEM('RPC_NCACN_NP_TRANSPORT',
++                    source='rpc_ncacn_np.c',
++                    deps='auth common_auth npa_tstream')
++
+ bld.SAMBA3_SUBSYSTEM('RPC_NCACN_NP',
+-                    source='rpc_ncacn_np.c rpc_handles.c',
+-                    deps='auth common_auth npa_tstream')
++                    source='rpc_handles.c',
++                    deps='RPC_NCACN_NP_TRANSPORT dcerpc-server-core')
+ 
+ bld.SAMBA3_LIBRARY('RPC_SERVER_LOOP',
+                    private_library=True,
+diff --git a/source3/smbd/server.c b/source3/smbd/server.c
+--- a/source3/smbd/server.c
++++ b/source3/smbd/server.c
+@@ -2530,9 +2530,7 @@
+ 
+ 	reopen_logs();
+ 
+-	DBG_STARTUP_NOTICE("smbd version %s started.\n%s\n",
+-			   samba_version_string(),
+-			   samba_copyright_string());
++	/* Android module: startup state is recorded by smbctl; omit routine banner. */
+ 
+ 	DEBUG(2,("uid=%d gid=%d euid=%d egid=%d\n",
+ 		 (int)getuid(),(int)getgid(),(int)geteuid(),(int)getegid()));
+diff --git a/source3/smbd/smb1_process.c b/source3/smbd/smb1_process.c
+--- a/source3/smbd/smb1_process.c
++++ b/source3/smbd/smb1_process.c
+@@ -944,11 +944,20 @@
+ 
+ 	len = smb_len_tcp(data)+4;
+ 	for (i=1;i<100;i++) {
++#ifdef __ANDROID__
++		fname = talloc_asprintf(talloc_tos(),
++				"%s/%s.%d.%s",
++				tmpdir(),
++				name,
++				i,
++				type ? "req" : "resp");
++#else
+ 		fname = talloc_asprintf(talloc_tos(),
+ 				"/tmp/%s.%d.%s",
+ 				name,
+ 				i,
+ 				type ? "req" : "resp");
++#endif
+ 		if (fname == NULL) {
+ 			return;
+ 		}
+diff --git a/source3/utils/smb_prometheus_endpoint.c b/source3/utils/smb_prometheus_endpoint.c
+--- a/source3/utils/smb_prometheus_endpoint.c
++++ b/source3/utils/smb_prometheus_endpoint.c
+@@ -473,7 +473,7 @@
+ 	 */
+ 	tdb = tdb_open(tdbfilename,
+ 		       0,
+-		       TDB_CLEAR_IF_FIRST | TDB_MUTEX_LOCKING,
++		       TDB_CLEAR_IF_FIRST | (tdb_runtime_check_for_robust_mutexes() ? TDB_MUTEX_LOCKING : 0),
+ 		       O_RDWR,
+ 		       0);
+ 	if (tdb == NULL) {
+diff --git a/source3/wscript b/source3/wscript
+--- a/source3/wscript
++++ b/source3/wscript
+@@ -926,7 +926,10 @@
+                        "or headers not found. Use --without-pam to disable "
+                        "PAM support.");
+ 
+-    seteuid = False
++    # Android arm64 is Linux and uses Linux per-thread credential syscalls.
++    # The generic runtime probe cannot accurately select this path under Bionic.
++    seteuid = True
++    conf.DEFINE('HAVE_LINUX_THREAD_CREDENTIALS', 1)
+ 
+ #
+ # Ensure we select the correct set of system calls on Linux.
+diff --git a/source3/wscript_build b/source3/wscript_build
+--- a/source3/wscript_build
++++ b/source3/wscript_build
+@@ -739,9 +739,9 @@
+                           smbd/build_options.c
+                           smbd/conn.c
+                           rpc_server/srv_pipe_hnd.c
+-                          rpc_server/rpc_ncacn_np.c
+                           ''' + NOTIFY_SOURCES + SMB1_SOURCES,
+                    deps='''
++                        RPC_NCACN_NP_TRANSPORT
+                         talloc
+                         tevent
+                         pdb
+diff --git a/third_party/heimdal/lib/base/expand_path.c b/third_party/heimdal/lib/base/expand_path.c
+--- a/third_party/heimdal/lib/base/expand_path.c
++++ b/third_party/heimdal/lib/base/expand_path.c
+@@ -282,6 +282,12 @@
+     const char *p = NULL;
+ 
+     p = secure_getenv("TEMP");
++#ifdef __ANDROID__
++    if (p == NULL || p[0] == '\0')
++        p = secure_getenv("TMPDIR");
++    if (p == NULL || p[0] == '\0')
++        p = "/data/local/tmp";
++#endif
+ 
+     if (p)
+         *ret = strdup(p);
+diff --git a/third_party/heimdal/lib/roken/getauxval.c b/third_party/heimdal/lib/roken/getauxval.c
+--- a/third_party/heimdal/lib/roken/getauxval.c
++++ b/third_party/heimdal/lib/roken/getauxval.c
+@@ -33,7 +33,7 @@
+ 
+ #include <config.h>
+ 
+-#ifdef HAVE_SYS_AUXV_H
++#if defined(HAVE_SYS_AUXV_H) && !defined(_SAMBA_HOSTCC_)
+ #include <sys/auxv.h>
+ #endif
+ 
+@@ -134,7 +134,7 @@
+     return NULL;
+ }
+ 
+-#ifdef HAVE_GETAUXVAL
++#if defined(HAVE_GETAUXVAL) && !defined(_SAMBA_HOSTCC_)
+ static unsigned long
+ rk_getprocauxval(unsigned long type)
+ {
+@@ -159,7 +159,7 @@
+ ROKEN_LIB_FUNCTION unsigned long ROKEN_LIB_CALL
+ rk_getauxval(unsigned long type)
+ {
+-#ifdef HAVE_GETAUXVAL
++#if defined(HAVE_GETAUXVAL) && !defined(_SAMBA_HOSTCC_)
+ #ifdef GETAUXVAL_SETS_ERRNO
+     if (rk_injected_auxv)
+         return rk_getprocauxval(type);
+diff --git a/third_party/heimdal/lib/roken/getauxval.h b/third_party/heimdal/lib/roken/getauxval.h
+--- a/third_party/heimdal/lib/roken/getauxval.h
++++ b/third_party/heimdal/lib/roken/getauxval.h
+@@ -36,7 +36,7 @@
+ 
+ #include <config.h>
+ 
+-#ifdef HAVE_SYS_AUXV_H
++#if defined(HAVE_SYS_AUXV_H) && !defined(_SAMBA_HOSTCC_)
+ #include <sys/auxv.h>
+ #endif
+ 
+diff --git a/third_party/heimdal/lib/roken/issuid.c b/third_party/heimdal/lib/roken/issuid.c
+--- a/third_party/heimdal/lib/roken/issuid.c
++++ b/third_party/heimdal/lib/roken/issuid.c
+@@ -33,7 +33,7 @@
+ 
+ #include <config.h>
+ 
+-#ifdef HAVE_SYS_AUXV_H
++#if defined(HAVE_SYS_AUXV_H) && !defined(_SAMBA_HOSTCC_)
+ #include <sys/auxv.h>
+ #endif
+ 
+diff --git a/third_party/heimdal/lib/roken/roken.h.in b/third_party/heimdal/lib/roken/roken.h.in
+--- a/third_party/heimdal/lib/roken/roken.h.in
++++ b/third_party/heimdal/lib/roken/roken.h.in
+@@ -304,7 +304,7 @@
+ #ifdef HAVE_NETINET_IN_H
+ #include <netinet/in.h>
+ #endif
+-#ifdef HAVE_NETINET_IN6_H
++#if defined(HAVE_NETINET_IN6_H) && !defined(_SAMBA_HOSTCC_)
+ #include <netinet/in6.h>
+ #endif
+ #ifdef HAVE_NETINET6_IN6_H
+diff --git a/third_party/waf/waflib/extras/gccdeps.py b/third_party/waf/waflib/extras/gccdeps.py
+--- a/third_party/waf/waflib/extras/gccdeps.py
++++ b/third_party/waf/waflib/extras/gccdeps.py
+@@ -119,7 +119,21 @@
+ 
+ 		node = None
+ 		if os.path.isabs(path):
++			path = os.path.normpath(path)
+ 			node = path_to_node(bld.root, path, cached_nodes)
++			if not node and re.match(r'^[A-Za-z]:[\\/]', path):
++				msys_path = '/' + path[0].lower() + path[2:].replace('\\', '/')
++				base_node = bld.srcnode
++				while base_node:
++					base_path = base_node.abspath()
++					if re.match(r'^[A-Za-z]:[\\/]', base_path):
++						base_path = '/' + base_path[0].lower() + base_path[2:].replace('\\', '/')
++					rel_path = os.path.relpath(msys_path, base_path)
++					if rel_path != '..' and not rel_path.startswith('..' + os.sep):
++						node = base_node.find_node(rel_path)
++						if node:
++							break
++					base_node = base_node.parent
+ 		else:
+ 			# TODO waf 1.9 - single cwd value
+ 			base_node = getattr(bld, 'cwdx', bld.bldnode)

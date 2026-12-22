@@ -8,7 +8,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.compositeOver
 
 internal class NativeAppearance(private val context:Context) {
-    private val defaults=linkedMapOf("style" to "material","material-palette" to "TonalSpot","material-spec" to "SPEC_2025","appearance" to "system","scale" to "100","monet" to "on","miuix-monet" to "off","glass-blur" to "on","glass-blur-strength" to "100","glass-light" to "100","glass-transparency" to "100","glass-refraction" to "100","glass-adaptive" to "off","glass-content" to "off","font-adaptive" to "off","language" to "ru","monitor-transparency" to "65")
+    private val defaults=linkedMapOf("style" to "miuix","material-palette" to "TonalSpot","material-spec" to "SPEC_2025","appearance" to "system","scale" to "100","monet" to "on","miuix-monet" to "off","glass-blur" to "on","glass-blur-strength" to "100","glass-light" to "100","glass-transparency" to "100","glass-refraction" to "100","glass-adaptive" to "off","glass-content" to "off","font-adaptive" to "off","language" to "auto","monitor-transparency" to "65")
     val values=LinkedHashMap(defaults)
     private val file=java.io.File(context.filesDir,".speedbackup/appearance/preferences.json")
     private val legacy=context.getSharedPreferences("native-appearance",Context.MODE_PRIVATE)
@@ -39,9 +39,11 @@ internal class NativeAppearance(private val context:Context) {
         if(changed && edit.commit() && legacy.all.isEmpty())context.deleteSharedPreferences("native-appearance")
     }
     private fun normalizeAppearance() {
+        values["language"]=NativeLanguage.preference(values["language"])
         values["appearance"]=when(values["appearance"]?.trim()?.substringBefore('\t')) {
             "amoled","rainbow"->"dark"
             "space"->"space"
+            "crimson"->"crimson"
             "light"->"light"
             "dark"->"dark"
             "night"->"night"
@@ -60,15 +62,16 @@ internal class NativeAppearance(private val context:Context) {
         normalizeAppearance()
         for(key in listOf("glass-blur-strength","glass-light","glass-transparency","glass-refraction"))values[key]=(values[key]?.toIntOrNull()?:100).coerceIn(0,100).toString()
     }
-    fun dark():Boolean=when(values["appearance"]){"dark","night","space"->true;"light"->false;else->(context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK)==Configuration.UI_MODE_NIGHT_YES}
+    fun dark():Boolean=when(values["appearance"]){"dark","night","space","crimson"->true;"light"->false;else->(context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK)==Configuration.UI_MODE_NIGHT_YES}
     fun apply(model:JSONObject):JSONObject {
         normalizeAppearance()
         val material=values["style"]=="material"
         val dark=dark()
         val night=values["appearance"]=="night"
         val space=values["appearance"]=="space"
+        val crimson=values["appearance"]=="crimson"
         // Animated backdrops use standard Miuix controls, independently of Material Monet.
-        val miuixDynamic=values["miuix-monet"]=="on"&&!night&&!space&&android.os.Build.VERSION.SDK_INT>=31
+        val miuixDynamic=values["miuix-monet"]=="on"&&!night&&!space&&!crimson&&android.os.Build.VERSION.SDK_INT>=31
         val seed=NativeMiuixColors.systemSeed(context,dark)
         model.put("miuixSeed",seed).put("miuixDynamic",miuixDynamic)
         if(!material){
@@ -93,6 +96,12 @@ internal class NativeAppearance(private val context:Context) {
                 "mutedColor" to m.onSurfaceVariant,"lineColor" to m.outline,"accent" to m.primary))
                 model.put(key,color.toArgb().toLong() and 0xffffffffL)
         }
+        if(crimson) {
+            model.put("background",0xff070306L).put("cardColor",0xff221119L)
+                .put("fieldColor",0xff371723L).put("lineColor",0xff925363L)
+                .put("foreground",0xffffeff0L).put("mutedColor",0xffe2b8c2L)
+                .put("accent",0xffff7587L)
+        }
         model.put("controlForeground",model.getLong("foreground"))
         model.put("controlMuted",model.getLong("mutedColor"))
         model.put("controlDark",dark)
@@ -105,7 +114,7 @@ internal class NativeAppearance(private val context:Context) {
         }
         model.put("fontAdaptive",fontAdaptive)
         return model.put("theme",values["appearance"]).put("nativeNightSky",night).put("nativeSky",space).put("uiStyle",values["style"]?:"miuix")
-            .put("scale",((values["scale"]?.toIntOrNull()?:100)/100.0).coerceIn(.7,1.5)).put("uiLanguage",values["language"])
+            .put("scale",((values["scale"]?.toIntOrNull()?:100)/100.0).coerceIn(.7,1.5)).put("uiLanguage",NativeLanguage.normalize(values["language"]))
             .put("glassBlurStrength",values["glass-blur-strength"]?.toIntOrNull()?:100).put("glassBlur",values["glass-blur"]!="off").put("glassLight",values["glass-light"]?.toIntOrNull()?:100)
             .put("glassContent",values["glass-content"]=="on")
             .put("glassTransparency",values["glass-transparency"]?.toIntOrNull()?:100)

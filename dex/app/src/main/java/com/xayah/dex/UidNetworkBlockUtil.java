@@ -277,17 +277,96 @@ final class UidNetworkBlockUtil {
         return out.toString();
     }
 
-    private static void requireNoOverlappingUid(NetBlockSession target) throws Exception {
+    // The writer commits token, user, uid and package in the filename before
+    // addUidPolicy. Only use that redundant identity to narrow a read, never to
+    // authorize a policy write or to start another guard.
+    private static int namedOwner(File file, Properties state) {
+        if (!"speedbackup.uid_net_block.persistent.v1".equals(state.getProperty("schema"))) return -1;
+        int token = parseInt(state.getProperty("token"), -1);
+        int user = parseInt(state.getProperty("user"), -1);
+        String pkg = state.getProperty("package", "");
+        if (token <= 0 || user < 0 || pkg.isEmpty()) return -1;
+        String prefix = "unb" + token + "_u" + user + "_uid";
+        String name = file.getName();
+        int end = name.indexOf('_', prefix.length());
+        if (!name.startsWith(prefix) || end <= prefix.length()) return -1;
+        int owner = parseInt(name.substring(prefix.length(), end), -1);
+        return owner >= 0 && owner / 100000 == user
+                && name.equals(prefix + owner + "_" + safeFilePart(pkg) + ".properties") ? owner : -1;
+    }
+
+    private static void checkPendingOwner(int uid, File file, String readOnlyPolicy) throws IOException {
+        Properties state = new Properties();
+        try (FileInputStream in = new FileInputStream(file)) {
+            state.load(in);
+        } catch (IOException | IllegalArgumentException | SecurityException malformed) {
+            // Properties.load can leave a valid-looking prefix on failure.
+            state.clear();
+        }
+        int recorded = parseInt(state.getProperty("uid"), -1);
+        int named = namedOwner(file, state);
+        if (recorded == uid || named == uid)
+            throw new IllegalStateException("uid-net-block-owner-pending: " + sanitize(file.getName()));
+        if (recorded >= 0 && (named < 0 || named == recorded)) return;
+        if (readOnlyPolicy != null) {
+            if (recorded < 0 && named >= 0) return;
+            // The guard only adds bits. It cannot create a zero metered mask.
+            // A nonzero mask may be temporary, even for a matching restore.
+            if ("default".equals(readOnlyPolicy)) return;
+        }
+        throw new IOException("uid-net-block-owner-unverifiable: " + sanitize(file.getName()));
+    }
+
+    private static void requireNoOverlappingUid(int uid, NetBlockSession target, String readOnlyPolicy) throws Exception {
         for (NetBlockSession other : SESSIONS.values()) {
-            if (other != target && other.uid == target.uid && !other.restored)
+            if (other != target && other.uid == uid && !other.restored)
                 throw new IllegalStateException("uid-net-block-owner-active");
         }
         for (File file : UidPolicyLock.pendingStateFiles(stateDir())) {
-            if (!isStateFile(file)) continue;
-            Properties state = readProperties(file);
-            int existingUid = Integer.parseInt(state.getProperty("uid", "-1"));
-            if (existingUid < 0) throw new IOException("uid-net-block-owner-unverifiable");
-            if (existingUid == target.uid) throw new IllegalStateException("uid-net-block-owner-pending");
+            if (isStateFile(file)) checkPendingOwner(uid, file, readOnlyPolicy);
+        }
+    }
+
+    private static int readPolicy(Object service, int uid) throws Exception {
+        Object value = HiddenApiReflection.invokeFlexible(service, "getUidPolicy", uid);
+        if (!(value instanceof Integer)) throw new IOException("UID policy unavailable");
+        return (Integer) value;
+    }
+
+    private static String meteredName(int policy, int allow, int reject) throws IOException {
+        if (allow == reject || Integer.bitCount(allow) != 1 || Integer.bitCount(reject) != 1
+                || (policy & (allow | reject)) == (allow | reject))
+            throw new IOException("ambiguous metered policy");
+        return (policy & allow) != 0 ? "allow" : (policy & reject) != 0 ? "reject" : "default";
+    }
+
+    // Same monitor, cross-process lock and pending journals as temporary blocking.
+    static synchronized String meteredPolicy(int uid, String desired,
+            java.util.concurrent.Callable<Boolean> authorized) throws Exception {
+        try (UidPolicyLock lock = UidPolicyLock.acquire(uid)) {
+            Class<?> type = HiddenApiReflection.classForNameCached("android.net.NetworkPolicyManager");
+            int allow = type.getField("POLICY_ALLOW_METERED_BACKGROUND").getInt(null);
+            int reject = type.getField("POLICY_REJECT_METERED_BACKGROUND").getInt(null);
+            Object service = netPolicyService();
+            int before = readPolicy(service, uid);
+            String current = meteredName(before, allow, reject);
+            boolean readOnly = desired == null || desired.equals(current);
+            requireNoOverlappingUid(uid, null, readOnly ? current : null);
+            if (desired == null) return current;
+            if (desired.equals(current)) return "same";
+            int flag;
+            switch (desired) {
+                case "allow": flag = allow; break;
+                case "reject": flag = reject; break;
+                case "default": flag = 0; break;
+                default: throw new IllegalArgumentException("invalid policy");
+            }
+            int updated = (before & ~(allow | reject)) | flag;
+            if (!authorized.call() || readPolicy(service, uid) != before)
+                throw new IOException("target or policy changed");
+            HiddenApiReflection.invokeFlexible(service, "setUidPolicy", uid, updated);
+            if (readPolicy(service, uid) != updated) throw new IOException("policy readback mismatch");
+            return "restored";
         }
     }
 
@@ -322,7 +401,7 @@ final class UidNetworkBlockUtil {
             openLog();
             uid = resolveUid(userId, packageName);
             try (UidPolicyLock ownership = UidPolicyLock.acquire(uid)) {
-            requireNoOverlappingUid(this);
+            requireNoOverlappingUid(uid, this, null);
             logLine("UID_NET_BLOCK_START schema=speedbackup.uid_net_block.v1"
                     + " user=" + userId + " package=" + packageName + " uid=" + uid
                     + " mode=" + mode + " token=" + token + " ownerToken=" + ownerToken
@@ -353,15 +432,46 @@ final class UidNetworkBlockUtil {
             }
         }
 
+        private void setPolicyAfterDenial(Object service, int before, int expected, Exception original) throws Exception {
+            if (resolveUid(userId, packageName) != uid || snapshotUidPolicy() != before) throw original;
+            try {
+                HiddenApiReflection.invokeFlexible(service, "setUidPolicy", uid, expected);
+            } catch (Exception fallback) {
+                original.addSuppressed(fallback);
+                if (resolveUid(userId, packageName) != uid || snapshotUidPolicy() != expected) throw original;
+            }
+            // Both callers require exact policy and UID readback before committing.
+        }
+
         private boolean applyNetPolicy() {
             try {
                 Object service = netPolicyService();
                 policyTouched = true;
                 if (!persistState("intent-netpolicy")) { policyTouched = false; return false; }
-                HiddenApiReflection.invokeFlexible(service, "addUidPolicy", uid, targetPolicy);
-                provider = "direct-netpolicy-addUidPolicy";
+                int expected = originalUidPolicy | targetPolicy;
+                if (resolveUid(userId, packageName) != uid || snapshotUidPolicy() != originalUidPolicy)
+                    throw new IllegalStateException("target or policy changed");
+                if (expected == originalUidPolicy) {
+                    provider = "netpolicy-unchanged";
+                } else {
+                    provider = "direct-netpolicy-addUidPolicy";
+                    try {
+                        HiddenApiReflection.invokeFlexible(service, "addUidPolicy", uid, targetPolicy);
+                    } catch (Exception rejected) {
+                        Throwable cause = rejected.getCause() == null ? rejected : rejected.getCause();
+                        if (!(cause instanceof SecurityException) || resolveUid(userId, packageName) != uid) throw rejected;
+                        // Some OEMs throw from a notification hook after committing the bit.
+                        // Never replay an already-applied add, or overwrite an unrelated change.
+                        int observed = snapshotUidPolicy();
+                        if (observed == expected) provider = "netpolicy-add-readback";
+                        else if (observed == originalUidPolicy) {
+                            provider = "direct-netpolicy-setUidPolicy";
+                            setPolicyAfterDenial(service, originalUidPolicy, expected, rejected);
+                        } else throw rejected;
+                    }
+                }
                 int verify = snapshotUidPolicy();
-                boolean ok = (verify & targetPolicy) == targetPolicy;
+                boolean ok = verify == expected && resolveUid(userId, packageName) == uid;
                 // Keep intent even when verification fails.
                 logLine("UID_NET_BLOCK_APPLY stage=netpolicy targetPolicy=" + targetPolicy
                         + " originalPolicy=" + originalUidPolicy
@@ -371,8 +481,11 @@ final class UidNetworkBlockUtil {
                 return ok;
             } catch (Throwable t) {
                 provider = "direct-netpolicy-failed";
+                Throwable cause = t.getCause() == null ? t : t.getCause();
                 logLine("UID_NET_BLOCK_APPLY stage=netpolicy ok=false exception=" + sanitize(t.getClass().getName())
-                        + " message=" + sanitize(t.getMessage()));
+                        + " cause=" + sanitize(cause.getClass().getName())
+                        + " targetPolicy=" + targetPolicy + " originalPolicy=" + originalUidPolicy
+                        + " message=" + sanitize(cause.getMessage()));
                 return false;
             }
         }
@@ -386,7 +499,7 @@ final class UidNetworkBlockUtil {
         }
 
         String restore(String reason) {
-            if (uid < 0 && !policyTouched && !netdTouched) return restoreLocked(reason);
+            if (!policyTouched && !netdTouched) return restoreLocked(reason);
             try (UidPolicyLock ownership = UidPolicyLock.acquire(uid)) {
                 return restoreLocked(reason);
             } catch (Exception e) {
@@ -444,9 +557,21 @@ final class UidNetworkBlockUtil {
                 try {
                     Object service = netPolicyService();
                     int added = targetPolicy & ~originalUidPolicy;
-                    HiddenApiReflection.invokeFlexible(service, "removeUidPolicy", uid, added);
+                    int current = snapshotUidPolicy();
+                    int expected = current & ~added;
+                    if (current != expected) {
+                        try {
+                            HiddenApiReflection.invokeFlexible(service, "removeUidPolicy", uid, added);
+                        } catch (Exception rejected) {
+                            Throwable cause = rejected.getCause() == null ? rejected : rejected.getCause();
+                            if (!(cause instanceof SecurityException) || resolveUid(userId, packageName) != uid) throw rejected;
+                            int observed = snapshotUidPolicy();
+                            if (observed == current) setPolicyAfterDenial(service, current, expected, rejected);
+                            else if (observed != expected) throw rejected;
+                        }
+                    }
                     int verify = snapshotUidPolicy();
-                    policyOk = (verify & added) == 0;
+                    policyOk = verify == expected && resolveUid(userId, packageName) == uid;
                     logLine("UID_NET_BLOCK_RESTORE stage=netpolicy targetPolicy=" + originalUidPolicy
                             + " verifyPolicy=" + verify + " ok=" + policyOk + " provider=direct-netpolicy-removeUidPolicy");
                 } catch (Throwable t) {
@@ -631,6 +756,9 @@ final class UidNetworkBlockUtil {
             String restoreOut = s.restore("persistent-" + reason);
             out.append(restoreOut);
             if (restoreDoneAndStateDeleted(restoreOut)) {
+                NetBlockSession current = SESSIONS.get(s.token);
+                if (current != null && current.userId == s.userId && current.uid == s.uid
+                        && current.packageName.equals(s.packageName)) SESSIONS.remove(s.token);
                 out.append("UID_NET_BLOCK_PERSISTENT_RESTORE_DONE source=").append(sanitize(source))
                         .append(" token=").append(s.token)
                         .append(" user=").append(s.userId)

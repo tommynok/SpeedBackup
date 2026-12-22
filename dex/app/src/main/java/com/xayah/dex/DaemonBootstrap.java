@@ -122,53 +122,58 @@ final class DaemonBootstrap {
         LocalSocket bindSocket = null;
         LocalServerSocket server = null;
         AtomicBoolean closed = new AtomicBoolean(false);
-        AtomicLong lastActivity = new AtomicLong(System.currentTimeMillis());
-        AtomicInteger activeRequests = new AtomicInteger(0);
+        Watch watch = null;
+        // This thread can only retire its own pre-bind process, never an active server.
+        AtomicBoolean binding = new AtomicBoolean(true);
+        Thread bindDeadline = new Thread(() -> {
+            android.os.SystemClock.sleep(30000L);
+            if (binding.compareAndSet(true, false)) {
+                System.err.println("DAEMON_BIND_TIMEOUT component=" + componentName);
+                android.os.Process.killProcess(android.os.Process.myPid());
+            }
+        }, "daemon-bind-deadline");
+        bindDeadline.setDaemon(true);
+        bindDeadline.start();
         File socketFile = null;
+        android.system.StructStat boundIdentity = null;
         try {
             socketFile = validateSocketPath(socketPath);
             requirePrivateSocketParent(socketFile);
-            File parent = socketFile.getParentFile();
-            if (parent == null) throw new IllegalArgumentException("socketPath has no parent");
-            if (!parent.isDirectory() && !parent.mkdirs()) {
-                throw new java.io.IOException("cannot create socket parent: " + parent.getAbsolutePath());
-            }
-            if (socketFile.exists() && !socketFile.delete()) {
-                throw new java.io.IOException("cannot remove stale socket: " + socketFile.getAbsolutePath());
-            }
-
+            removeRefusedSocket(socketFile);
             bindSocket = new LocalSocket(LocalSocket.SOCKET_STREAM);
             bindSocket.bind(new LocalSocketAddress(socketFile.getAbsolutePath(), LocalSocketAddress.Namespace.FILESYSTEM));
+            boundIdentity = Os.lstat(socketFile.getPath());
             server = new LocalServerSocket(bindSocket.getFileDescriptor());
             Os.chmod(socketFile.getAbsolutePath(), UNIX_SOCKET_MODE);
+            if (!binding.compareAndSet(true, false)) throw new IOException("bind timeout");
 
             final LocalSocket finalBind = bindSocket;
             final LocalServerSocket finalServer = server;
             final File finalSocketFile = socketFile;
+            final android.system.StructStat socketIdentity = boundIdentity;
             final AtomicBoolean finalClosed = closed;
-            Runnable closeResources = () -> closeDaemon(finalClosed, finalServer, finalBind, finalSocketFile, false);
+            Runnable closeResources = () -> closeDaemon(finalClosed, finalServer, finalBind, finalSocketFile, socketIdentity, false);
             Runtime.getRuntime().addShutdownHook(new Thread(closeResources));
 
-            final Long ownerStart = ownerPid > 1 ? readProcStarttime(ownerPid) : null;
-            final long timeoutMs = idleTimeoutMs;
-            Thread watcher = new Thread(() -> {
-                while (!finalClosed.get()) {
-                    try { Thread.sleep(2000L); } catch (InterruptedException ignored) {}
-                    boolean ownerGone = ownerPid > 1
-                            && (ownerStart == null || !ownerStart.equals(readProcStarttime(ownerPid)));
-                    boolean idle = ownerPid <= 1 && activeRequests.get() == 0
-                            && System.currentTimeMillis() - lastActivity.get() > timeoutMs;
-                    if (ownerGone || idle) {
-                        closeDaemon(finalClosed, finalServer, finalBind, finalSocketFile, ownerGone);
-                        System.exit(0);
-                    }
-                }
-            }, componentName.toLowerCase(java.util.Locale.ROOT) + "-daemon-watchdog");
-            watcher.setDaemon(true);
-            watcher.start();
-
+            final Watch watcher = new Watch(socketFile, socketIdentity, ownerPid,
+                    ownerPid <= 1 ? idleTimeoutMs : 0, (gone, lost) -> {
+                if (lost) DiagnosticLog.write("daemon_health.log", "DAEMON_SOCKET_LOST component="+componentName);
+                closeDaemon(finalClosed, finalServer, finalBind, finalSocketFile, socketIdentity, gone);
+                System.exit(lost ? 1 : 0);
+            });
+            watch = watcher;
             System.out.println(readyLine);
             System.out.flush();
+            watcher.start(componentName.toLowerCase(java.util.Locale.ROOT) + "-daemon-watchdog");
+            if ("SPEEDBACKUP_ROOT".equals(componentName)) {
+                // SigningInfo unmarshalling can enter NativeCrypto before Platform.
+                // UUID's SecureRandom enters them in the opposite order. Initialize
+                // the provider on one thread before host-watch, prewarm or clients.
+                long start = android.os.SystemClock.elapsedRealtime();
+                java.security.MessageDigest.getInstance("SHA-256").digest();
+                System.err.println("ROOT_CRYPTO_READY elapsedMs="
+                        + (android.os.SystemClock.elapsedRealtime() - start));
+            }
             if(onReady!=null){
                 Thread readyTask=new Thread(()->{try{onReady.run();}catch(Throwable t){System.err.println("DAEMON_READY_TASK_FAILED "+t.getClass().getSimpleName());}},componentName+"-prewarm");
                 readyTask.setDaemon(true);readyTask.start();
@@ -180,15 +185,21 @@ final class DaemonBootstrap {
             hardening.setDaemon(true);
             try { hardening.start(); } catch (Throwable ignored) {}
 
+            int acceptFailures=0;
             while (!closed.get()) {
                 LocalSocket client;
                 try {
                     client = server.accept();
+                    acceptFailures=0;
                 } catch (Throwable t) {
-                    break;
+                    if(closed.get()) break;
+                    if(++acceptFailures==1 || acceptFailures==6 || acceptFailures%60==0)
+                        DiagnosticLog.write("daemon_health.log","DAEMON_ACCEPT_FAILED component="+componentName+" count="+acceptFailures+" active="+watcher.count()+" reason="+t.getClass().getSimpleName());
+                    if(acceptFailures>5 && watcher.count()==0) throw t;
+                    android.os.SystemClock.sleep(acceptFailures>5?1000L:200L);
+                    continue;
                 }
-                lastActivity.set(System.currentTimeMillis());
-                activeRequests.incrementAndGet();
+                if (watcher.begin() < 0) { client.close(); break; }
                 if (concurrentClients) {
                     final LocalSocket finalClient = client;
                     Thread worker = new Thread(() -> {
@@ -199,8 +210,7 @@ final class DaemonBootstrap {
                                     + "-daemon] " + t.getClass().getName() + ": " + sanitize(t.getMessage()));
                             try { finalClient.close(); } catch (Throwable ignored) {}
                         } finally {
-                            activeRequests.decrementAndGet();
-                            lastActivity.set(System.currentTimeMillis());
+                            watcher.end();
                         }
                     }, componentName.toLowerCase(java.util.Locale.ROOT) + "-daemon-client");
                     worker.setDaemon(true);
@@ -213,8 +223,7 @@ final class DaemonBootstrap {
                                 + "-daemon] " + t.getClass().getName() + ": " + sanitize(t.getMessage()));
                         try { client.close(); } catch (Throwable ignored) {}
                     } finally {
-                        activeRequests.decrementAndGet();
-                        lastActivity.set(System.currentTimeMillis());
+                        watcher.end();
                     }
                 }
             }
@@ -223,11 +232,42 @@ final class DaemonBootstrap {
                     + " message=" + sanitize(t.getMessage()));
             if (server != null) try { server.close(); } catch (Throwable ignored) {}
             if (bindSocket != null) try { bindSocket.close(); } catch (Throwable ignored) {}
-            if (socketFile != null) try { socketFile.delete(); } catch (Throwable ignored) {}
+            deleteOwnedSocket(socketFile, boundIdentity);
             System.exit(1);
         } finally {
+            if (watch != null) watch.stop();
             closed.set(true);
         }
+    }
+
+    private static void removeRefusedSocket(File file) throws Exception {
+        android.system.StructStat original;
+        try { original = Os.lstat(file.getPath()); }
+        catch (android.system.ErrnoException e) {
+            if (e.errno == android.system.OsConstants.ENOENT) return;
+            throw e;
+        }
+        if (!android.system.OsConstants.S_ISSOCK(original.st_mode)) throw new IOException("not a socket");
+        java.io.FileDescriptor fd = Os.socket(android.system.OsConstants.AF_UNIX,
+                android.system.OsConstants.SOCK_STREAM | android.system.OsConstants.O_NONBLOCK, 0);
+        try {
+            Object address = Class.forName("android.system.UnixSocketAddress")
+                    .getMethod("createFileSystem", String.class).invoke(null, file.getPath());
+            try {
+                Os.class.getMethod("connect", java.io.FileDescriptor.class, java.net.SocketAddress.class)
+                        .invoke(null, fd, address);
+                throw new IOException("daemon already listening");
+            } catch (java.lang.reflect.InvocationTargetException failure) {
+                Throwable cause = failure.getCause();
+                if (!(cause instanceof android.system.ErrnoException)) throw failure;
+                android.system.ErrnoException error = (android.system.ErrnoException) cause;
+                if (error.errno == android.system.OsConstants.EAGAIN)
+                    throw new IOException("daemon already listening (backlog full)", error);
+                if (error.errno != android.system.OsConstants.ECONNREFUSED)
+                    throw new IOException("daemon probe errno=" + error.errno, error);
+                deleteOwnedSocket(file, original);
+            }
+        } finally { Os.close(fd); }
     }
 
     private static File validateSocketPath(String socketPath) {
@@ -246,18 +286,190 @@ final class DaemonBootstrap {
         return socketFile;
     }
 
-    private static void closeDaemon(AtomicBoolean closed, LocalServerSocket server, LocalSocket bindSocket, File socketFile, boolean ownerGone) {
+    private static void closeDaemon(AtomicBoolean closed, LocalServerSocket server, LocalSocket bindSocket, File socketFile, android.system.StructStat identity, boolean ownerGone) {
         if (!closed.compareAndSet(false, true)) return;
         if (ownerGone) {
         try { ProcessObserverUtil.stopOwnedSessions(); } catch (Throwable ignored) {}
-        try { AppWakeBlockUtil.stopOwnedSessions(); } catch (Throwable ignored) {}
         try { UidNetworkBlockUtil.stopOwnedSessions(); } catch (Throwable ignored) {}
-        try { CgroupFreezeUtil.stopOwnedSessions(); } catch (Throwable ignored) {}
+        try { GuardEvents.shutdown(); } catch (Throwable ignored) {}
         }
-        try { SsaidUtil.shutdownStateCache("daemon-close"); } catch (Throwable ignored) {}
+        try { SsaidUtil.stopWatches(); SsaidUtil.shutdownStateCache("daemon-close"); } catch (Throwable ignored) {}
         try { server.close(); } catch (Throwable ignored) {}
         try { bindSocket.close(); } catch (Throwable ignored) {}
-        try { socketFile.delete(); } catch (Throwable ignored) {}
+        deleteOwnedSocket(socketFile, identity);
+    }
+
+    private static boolean ownsSocket(File path, android.system.StructStat identity) {
+        try {
+            android.system.StructStat current=Os.lstat(path.getPath());
+            return identity!=null && android.system.OsConstants.S_ISSOCK(current.st_mode)
+                    && current.st_dev==identity.st_dev && current.st_ino==identity.st_ino;
+        } catch(android.system.ErrnoException error) {
+            // Transient I/O or access errors do not prove that this listener was replaced.
+            return error.errno!=android.system.OsConstants.ENOENT;
+        }
+    }
+
+    // One watcher for both filesystem listeners. Never retire an active request
+    // for inactivity/socket loss. Owner death still requires immediate cleanup.
+    static final class Watch implements Runnable {
+        private final File socket;
+        private final android.system.StructStat identity;
+        private final int owner;
+        private final Long birth;
+        private final long idleMs;
+        private final Exit exit;
+        private int active;
+        private boolean stopped, exited;
+        private volatile boolean pinned;
+        private long events;
+        private long last = now();
+        private android.os.FileObserver observer;
+
+        interface Exit { void close(boolean ownerGone, boolean missing); }
+
+        Watch(File socket, android.system.StructStat identity, int owner, long idleMs, Exit exit) {
+            this.socket = socket;
+            this.identity = identity;
+            this.owner = owner;
+            this.birth = owner > 1 ? readProcStarttime(owner) : null;
+            this.idleMs = idleMs;
+            this.exit = exit;
+        }
+
+        private static long now() { return android.os.SystemClock.elapsedRealtime(); }
+
+        synchronized int count() { return active; }
+
+        synchronized int begin() {
+            if (stopped) return -1;
+            return ++active;
+        }
+
+        synchronized void end() {
+            if (--active == 0) {
+                last = now();
+                notifyAll();
+            }
+        }
+
+        synchronized void stop() { stopped = true; notifyAll(); }
+        private synchronized void signal() { events++; notifyAll(); }
+
+        private void pinOwner() {
+            if (birth == null) return;
+            // Rust passes a pidfd or a disabled PERF_COUNT_SW_DUMMY event via stdin.
+            // A perf hangup is only a hint. Recheck the owner's birth before exiting.
+            try {
+                boolean matches = false;
+                try (java.io.BufferedReader reader = new java.io.BufferedReader(
+                        new java.io.FileReader("/proc/self/fdinfo/0"))) {
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        if (line.startsWith("Pid:") && Integer.toString(owner).equals(line.substring(4).trim())) {
+                            matches = true;
+                            break;
+                        }
+                    }
+                }
+                final boolean perf = !matches && "anon_inode:[perf_event]".equals(Os.readlink("/proc/self/fd/0"));
+                if ((!matches && !perf) || !birth.equals(readProcStarttime(owner))) return;
+                Thread thread = new Thread(() -> {
+                    boolean gone = false;
+                    long ring = -1, size = 0;
+                    try {
+                        if (perf) {
+                            size = Os.sysconf(android.system.OsConstants._SC_PAGESIZE) * 2;
+                            ring = Os.mmap(0, size, android.system.OsConstants.PROT_READ |
+                                    android.system.OsConstants.PROT_WRITE, android.system.OsConstants.MAP_SHARED,
+                                    java.io.FileDescriptor.in, 0);
+                        }
+                        android.system.StructPollfd p = new android.system.StructPollfd();
+                        p.fd = java.io.FileDescriptor.in;
+                        p.events = (short) android.system.OsConstants.POLLIN;
+                        Os.poll(new android.system.StructPollfd[]{p}, -1);
+                        gone = !perf && (p.revents & (android.system.OsConstants.POLLIN | android.system.OsConstants.POLLHUP)) != 0;
+                    } catch (Throwable ignored) {
+                    } finally {
+                        if (ring != -1) try { Os.munmap(ring, size); } catch (Throwable ignored) {}
+                    }
+                    synchronized (Watch.this) {
+                        events++;
+                        exited = gone;
+                        pinned = false;
+                        Watch.this.notifyAll();
+                    }
+                }, perf ? "daemon-owner-perf" : "daemon-owner-pidfd");
+                thread.setDaemon(true);
+                pinned = true;
+                thread.start();
+            } catch (Throwable unavailable) {
+                pinned = false;
+
+            }
+        }
+
+        void start(String name) {
+            Thread thread = new Thread(this, name);
+            thread.setDaemon(true);
+            thread.start();
+        }
+
+        @Override public void run() {
+            try {
+                try {
+                    observer = new android.os.FileObserver(socket.getAbsoluteFile().getParent(),
+                            android.os.FileObserver.DELETE | android.os.FileObserver.MOVED_FROM |
+                            android.os.FileObserver.MOVED_TO | android.os.FileObserver.DELETE_SELF |
+                            android.os.FileObserver.MOVE_SELF | android.os.FileObserver.CREATE) {
+                        @Override public void onEvent(int event, String path) {
+                            if (path == null || socket.getName().equals(path)) signal();
+                        }
+                    };
+                    observer.startWatching();
+                } catch (Throwable unavailable) { observer = null; }
+                boolean gone, lost;
+                pinOwner();
+                long missing = -1;
+                while (true) {
+                    final long generation;
+                    synchronized (this) {
+                        if (stopped) return;
+                        generation = events;
+                    }
+                    boolean dead = owner > 1 && (birth == null || !birth.equals(readProcStarttime(owner)));
+                    boolean owned = ownsSocket(socket, identity);
+                    synchronized (this) {
+                        if (stopped) return;
+                        gone = exited || dead;
+                        if (!gone && events != generation) continue;
+                        long t = now();
+                        if (active != 0 || owned) missing = -1;
+                        else if (missing < 0 || last > missing) missing = t;
+                        lost = missing >= 0 && t - missing >= 30000;
+                        boolean idle = idleMs > 0 && active == 0 && t - last >= idleMs;
+                        if (gone || lost || idle) { stopped = true; break; }
+                        // FileObserver can silently lose its watch (overflow / unmount).
+                        long delay = observer == null || (owner > 1 && !pinned) ? 2000 : 60000;
+                        if (missing >= 0) delay = Math.min(delay, 30000 - (t - missing));
+                        if (idleMs > 0 && active == 0) delay = Math.min(delay, idleMs - (t - last));
+                        try { wait(Math.max(1, delay)); } catch (InterruptedException ignored) {}
+                    }
+                }
+                exit.close(gone, lost);
+            } finally {
+                if (observer != null) observer.stopWatching();
+            }
+        }
+    }
+
+    static void deleteOwnedSocket(File path, android.system.StructStat identity) {
+        if (path == null || identity == null) return;
+        try {
+            android.system.StructStat current = Os.lstat(path.getPath());
+            if (current.st_dev == identity.st_dev && current.st_ino == identity.st_ino
+                    && android.system.OsConstants.S_ISSOCK(current.st_mode)) path.delete();
+        } catch (android.system.ErrnoException ignored) {}
     }
 
     static final class RequestHeader {
@@ -296,7 +508,9 @@ final class DaemonBootstrap {
             }
             String text = out.toString("UTF-8");
             String[] parts = ProcStat.fields(text);
-            if (parts.length > 19) return Long.parseLong(parts[19]);
+            // A zombie retains its birth tick until reaped but cannot serve requests.
+            if (parts.length > 19 && !"Z".equals(parts[0]) && !"X".equals(parts[0]))
+                return Long.parseLong(parts[19]);
         } catch (Throwable ignored) {}
         return null;
     }

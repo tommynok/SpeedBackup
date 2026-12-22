@@ -550,6 +550,24 @@ public class NotificationUtil extends BaseUtil {
         sendDaemonNotification(ctx, callingUid, ev);
     }
 
+    // Keep the watch separate from work progress and never bypass the
+    // application's notification preferences with a root fallback.
+    static String updateSsaidGuard(int count, int repaired, boolean unconfirmed,
+                                   ArrayList<String> failures) throws Exception {
+        if (hostResolverContext == null)
+            hostResolverContext = new FakeContext(HiddenApiHelper.getContext(), true);
+        android.os.Bundle data = new android.os.Bundle();
+        data.putInt("count", count);
+        data.putInt("repaired", repaired);
+        data.putBoolean("unconfirmed", unconfirmed);
+        data.putStringArrayList("failures", failures);
+        android.os.Bundle reply = hostResolverContext.getContentResolver().call(
+                android.net.Uri.parse("content://io.github.yawasau.speedbackup.webview.notifications"),
+                "ssaid-guard", null, data);
+        if (reply == null) throw new IllegalStateException("notification provider unavailable");
+        return reply.getString("status", "unavailable");
+    }
+
     private static void sendHostNotification(Context ctx, NotifyEvent ev) {
         if (hostResolverContext == null) hostResolverContext = new FakeContext(ctx, true);
         android.os.Bundle data = new android.os.Bundle();
@@ -604,6 +622,13 @@ public class NotificationUtil extends BaseUtil {
                 .setOnlyAlertOnce(ev.onlyAlertOnce)
                 .setShowWhen(ev.showWhen)
                 .setWhen(ev.when);
+        if (ev.id == NOTIFICATION_ID && "speedbackup_main".equals(ev.tag) && ev.ongoing) {
+            try {
+                builder.setContentIntent(workResumeTap(ctx, UserHandleHidden.getUserId(callingUid)));
+            } catch (Exception unavailable) {
+                // Older or restricted contexts can still publish their progress.
+            }
+        }
         applySpeedBackupNotificationIcon(builder);
         if (ev.subText != null && ev.subText.length() > 0) {
             builder.setSubText(ev.display(ev.subText));
@@ -645,7 +670,7 @@ public class NotificationUtil extends BaseUtil {
         }
     }
 
-    private static Context notificationUser(Context ctx,int user) throws Exception {
+    static Context notificationUser(Context ctx,int user) throws Exception {
         if (Build.VERSION.SDK_INT < 29) {
             return (Context) HiddenApiReflection.invokeFlexible(ctx, "createPackageContextAsUser",
                     ctx.getPackageName(), 0, UserHandleHidden.of(user));
@@ -696,6 +721,47 @@ public class NotificationUtil extends BaseUtil {
     }
 
     // Root-owned silent notification for scheduled backup when host app is stopped/restricted.
+    private static long hintGeneration;
+    static synchronized void powerKeyHint(Context ctx, int user, String task) throws Exception {
+        if (user < 0) throw new IllegalArgumentException();
+        String liveLanguage = hostNotificationLanguage();
+        String text;
+        switch (task) {
+            case "backup": text = "自動息屏備份中，請使用音量上／下鍵開關螢幕"; break;
+            case "restore": text = "自動息屏恢復中，請使用音量上／下鍵開關螢幕"; break;
+            case "generic": text = "自動息屏執行中，請使用音量上／下鍵開關螢幕"; break;
+            default: throw new IllegalArgumentException();
+        }
+        Context target = notificationUser(ctx, user);
+        String channel = "speedbackup_power_hint";
+        String title = notificationText("自動息屏", liveLanguage);
+        NotificationChannel ch = new NotificationChannel(channel, title, NotificationManager.IMPORTANCE_HIGH);
+        ch.setSound(null, null);
+        ch.enableVibration(false);
+        ensureRootNotificationChannel(target, ch);
+        NotificationManager manager = (NotificationManager) target.getSystemService(Context.NOTIFICATION_SERVICE);
+        String message = notificationText(text, liveLanguage);
+        Notification.Builder b = new Notification.Builder(target, channel)
+                .setContentTitle(title).setContentText(message).setShowWhen(false)
+                .setStyle(new Notification.BigTextStyle().bigText(message))
+                .setCategory(Notification.CATEGORY_STATUS).setTimeoutAfter(3000);
+        applySpeedBackupNotificationIcon(b);
+        manager.notify(channel, 2025, b.build());
+        // System timeout also survives a daemon exit. Never cancel a newer hint.
+        long generation = ++hintGeneration;
+        java.util.Timer timer = new java.util.Timer("power-hint-cancel", true);
+        timer.schedule(new java.util.TimerTask() {
+            @Override public void run() {
+                try {
+                    synchronized (NotificationUtil.class) {
+                        if (generation == hintGeneration) manager.cancel(channel, 2025);
+                    }
+                } catch (RuntimeException ignored) {
+                } finally { timer.cancel(); }
+            }
+        }, 3000);
+    }
+
     static void scheduleFallback(Context ctx, int user, String message) throws Exception {
         String pkg = ctx.getPackageName();
         String channel = "speedbackup_schedule_silent";
@@ -708,7 +774,8 @@ public class NotificationUtil extends BaseUtil {
         Context notifyCtx = new FakeContext(ctx, true, user, false);
         Notification.Builder builder = new Notification.Builder(notifyCtx, channel)
                 .setContentTitle(notificationText("排程備份", liveLanguage))
-                .setContentText(notificationText(message, liveLanguage))
+                .setContentText(io.github.yawasau.speedbackup.notifications.ScheduleText.format(
+                        message, liveLanguage, key -> notificationText(key, liveLanguage)))
                 .setAutoCancel(true)
                 .setOnlyAlertOnce(true)
                 .setShowWhen(true)
@@ -802,9 +869,9 @@ public class NotificationUtil extends BaseUtil {
         java.net.HttpURLConnection connection=null;
         try {
             String source=System.getenv("SPEEDBACKUP_CONSOLE_URL");
-            if(source==null)return System.getenv("SPEEDBACKUP_UI_LANGUAGE");
+            if(source==null)return AppLocale.language();
             android.net.Uri uri=android.net.Uri.parse(source);
-            if(!"unix".equals(uri.getScheme())||uri.getHost()==null||!uri.getHost().matches("sb-ui-[0-9a-f]{64}")||uri.getPort()!=-1||uri.getUserInfo()!=null||!"/".equals(uri.getPath())||uri.getQuery()!=null||uri.getFragment()==null||!uri.getFragment().matches("[0-9a-f]{64}"))return System.getenv("SPEEDBACKUP_UI_LANGUAGE");
+            if(!"unix".equals(uri.getScheme())||uri.getHost()==null||!uri.getHost().matches("sb-ui-[0-9a-f]{64}")||uri.getPort()!=-1||uri.getUserInfo()!=null||!"/".equals(uri.getPath())||uri.getQuery()!=null||uri.getFragment()==null||!uri.getFragment().matches("[0-9a-f]{64}"))return AppLocale.language();
             connection=new UnixHttpConnection("unix://"+uri.getHost()+"/api/language");
             connection.setConnectTimeout(1000);connection.setReadTimeout(1000);connection.setInstanceFollowRedirects(false);
             connection.setRequestProperty("X-SpeedBackup-Token",uri.getFragment());
@@ -812,127 +879,22 @@ public class NotificationUtil extends BaseUtil {
                 byte[] bytes=new byte[17];int count=0,n;
                 while(count<bytes.length&&(n=in.read(bytes,count,bytes.length-count))!=-1)count+=n;
                 String language=new String(bytes,0,count,java.nio.charset.StandardCharsets.US_ASCII).trim();
-                if("ru".equals(language)||"zh-Hans".equals(language)||"zh-Hant".equals(language))return language;
+                if("zh-Hans".equals(language)||"zh-Hant".equals(language)||"en".equals(language))return language;
             }
         }catch(Exception ignored){}finally{if(connection!=null)connection.disconnect();}
-        return System.getenv("SPEEDBACKUP_UI_LANGUAGE");
+        return AppLocale.language();
     }
 
     static String notificationText(String value) {
-        return notificationText(value,System.getenv("SPEEDBACKUP_UI_LANGUAGE"));
+        return notificationText(value,AppLocale.language());
     }
     private static String notificationText(String value,String language) {
         if(value==null)return null;
-        if("ru".equals(language)) {
-            String out = value
-                    .replace("SpeedBackup 工作仍在進行", "SpeedBackup: задача ещё выполняется")
-                    .replace("SpeedBackup 工作接回", "Возобновление работы SpeedBackup")
-                    .replace("我的進程鼠掉了，點此接回目前工作", "Процесс остановлен, нажмите для возврата к задаче")
-                    .replace("SpeedBackup 進度", "Прогресс SpeedBackup")
-                    .replace("SpeedBackup 結果", "Результаты SpeedBackup")
-                    .replace("SpeedBackup 錯誤/警告 (", "Ошибки/предупреждения SpeedBackup (")
-                    .replace("SpeedBackup 錯誤", "Ошибки SpeedBackup")
-                    .replace("SpeedBackup 結束提示", "Завершение SpeedBackup")
-                    .replace("SpeedBackup 執行中", "SpeedBackup выполняется")
-                    .replace("排程備份", "Автобэкап")
-                    .replace("已略過，條件未達成", "Пропущено: условия не выполнены")
-                    .replace("無法啟動，請檢查是否有工作正在執行", "Не удалось запустить: проверьте активные задачи")
-                    .replace("備份結束（曾解凍，一致性未驗證）", "Бэкап завершён (была разморозка, целостность не проверена)")
-                    .replace("備份結束", "Бэкап завершён")
-                    .replace("恢復結束", "Восстановление завершено")
-                    .replace(" · 剩餘 ", " · Осталось ")
-                    .replace("項/s", " эл./с")
-                    .replace("WebDAV 建立遠端目錄", "WebDAV: создание каталогов")
-                    .replace("正在計算遠端備份大小", "Подсчёт размера на сервере")
-                    .replace("正在整理並驗證應用備份索引…", "Проверка индекса бэкапов…")
-                    .replace("app_details bundle 批量預檢完成", "Предпроверка индекса завершена")
-                    .replace("app_details bundle 批量預檢失敗", "Ошибка предпроверки индекса")
-                    .replace("正在預掃應用狀態", "Предсканирование AppState")
-                    .replace("應用狀態預掃完成（快取命中）", "Предсканирование AppState (кэш)")
-                    .replace("應用狀態預掃完成", "Предсканирование AppState завершено")
-                    .replace("正在預掃數據大小", "Подсчёт размера данных")
-                    .replace("數據大小預掃完成", "Подсчёт размера завершён")
-                    .replace("預掃遠端 app_details bundle...", "Скан индекса на сервере...")
-                    .replace("正在批量比對遠端是否變更", "Сверка изменений на сервере")
-                    .replace("遠端批量比對完成", "Сверка с сервером завершена")
-                    .replace("遠端批量比對停用", "Сверка с сервером отключена")
-                    .replace("正在批量比對本地備份是否變更", "Сверка локальных бэкапов")
-                    .replace("本地批量比對完成", "Сверка локальных бэкапов завершена")
-                    .replace("本地批量比對停用", "Сверка локальных бэкапов отключена")
-                    .replace("正在解除目標App網路阻斷", "Снятие сетевой блокировки")
-                    .replace("正在解除 cgroup freezer 守護", "Снятие заморозки cgroup")
-                    .replace("正在終止高風險 App 舊進程", "Остановка процессов App")
-                    .replace("高風險 App 舊進程處理完成", "Процессы обработаны:")
-                    .replace("正在準備批量恢復守護", "Подготовка защиты восстановления")
-                    .replace("正在解除批量喚醒守護", "Снятие защиты пробуждения")
-                    .replace("批量喚醒守護已解除", "Защита пробуждения снята")
-                    .replace("正在解除 ProcessObserver 守護", "Снятие ProcessObserver")
-                    .replace("正在批量檢查本地 JSON", "Проверка локальных JSON")
-                    .replace("本地 JSON 批量檢查完成", "Проверка JSON завершена")
-                    .replace("JSON結構檢查", "Проверка JSON")
-                    .replace("正在整理暫存與打包 speed_debug，請稍候", "Сборка отладки speed_debug...")
-                    .replace("開始備份", "Начало бэкапа")
-                    .replace("開始恢復app", "Начало восстановления")
-                    .replace("Media備份開始", "Бэкап медиа: старт")
-                    .replace("Media恢復開始", "Восстановление медиа: старт")
-                    .replace("AppState 批次已完成", "Пакет AppState завершён");
-            out = out.replaceAll("已快速跳過\\s+(\\d+/\\d+)\\s+個本地無變化應用", "Пропущено без изменений: $1")
-                    .replaceAll("已快速跳過\\s+(\\d+/\\d+)\\s+個無變化應用", "Пропущено без изменений: $1")
-                    .replaceAll("備份第(\\d+/\\d+)個應用\\s+剩下(\\d+)個", "Бэкап $1 (осталось $2)")
-                    .replaceAll("備份第(\\d+/\\d+)個資料夾\\s+剩下(\\d+)個", "Бэкап папки $1 (осталось $2)")
-                    .replaceAll("(?m)^備份\\s+(.+)$", "Бэкап: $1")
-                    .replaceAll("恢復第(\\d+/\\d+)個應用\\s+剩下(\\d+)個", "Восстановление $1 (осталось $2)")
-                    .replaceAll("恢復第(\\d+/\\d+)：暫存AppState\\s*", "Восстановление $1: AppState ")
-                    .replaceAll("恢復第(\\d+/\\d+)：讀取metadata\\s*", "Восстановление $1: чтение метаданных ")
-                    .replaceAll("恢復第(\\d+/\\d+)：檢查安裝狀態\\s*", "Восстановление $1: проверка APK ")
-                    .replaceAll("恢復第(\\d+/\\d+)：安裝APK\\s*", "Восстановление $1: установка APK ")
-                    .replaceAll("恢復第(\\d+/\\d+)：更新APK\\s*", "Восстановление $1: обновление APK ")
-                    .replaceAll("恢復第(\\d+/\\d+)：APK處理完成\\s*", "Восстановление $1: APK готов ")
-                    .replaceAll("恢復第(\\d+/\\d+)：恢復資料\\s*", "Восстановление $1: данные ")
-                    .replaceAll("恢復第(\\d+/\\d+)：解壓(\\S+)\\s*", "Восстановление $1: распаковка $2 ")
-                    .replaceAll("正在處理 AppState 批次\\s+(\\d+)（本批\\s+(\\d+)\\s+個）", "Пакет AppState $1 ($2 прил.)")
-                    .replaceAll("檢查本輪 JSON\\s+", "Проверка JSON: ")
-                    .replaceAll("檢查遠端 JSON\\s+", "Проверка удал. JSON: ")
-                    .replaceAll("檢查本地 JSON\\s+", "Проверка лок. JSON: ")
-                    .replaceAll("檢查:", "Проверка: ")
-                    .replaceAll("解除網路阻斷\\s+", "Снятие блокировки сети: ")
-                    .replaceAll("解除 cgroup freezer\\s+", "Разморозка: ")
-                    .replaceAll("解除 ProcessObserver\\s+", "Снятие ProcessObserver: ")
-                    .replaceAll("app備份完成\\s*", "Бэкап приложений завершён ")
-                    .replaceAll("Media備份完成\\s*", "Бэкап медиа завершён ")
-                    .replaceAll("備份完成\\s*", "Бэкап завершён ")
-                    .replaceAll("app恢復完成\\s*", "Восстановление завершено ")
-                    .replaceAll("備份進度\\s+", "Прогресс бэкапа: ")
-                    .replaceAll("Media備份進度\\s+", "Прогресс медиа: ")
-                    .replaceAll("Media恢復進度\\s+", "Восстановление медиа: ")
-                    .replaceAll("恢復進度\\s+", "Прогресс восстановления: ")
-                    .replace("批量備份開始到結束用時:", "Общее время:")
-                    .replace("應用備份用時:", "Время:")
-                    .replace("自定義備份用時:", "Время:")
-                    .replace("應用恢復用時:", "Время:")
-                    .replaceAll("(\\S+)用時:", "$1 (время):")
-                    .replaceAll("(\\d+)天", "$1д ")
-                    .replaceAll("(\\d+)時", "$1ч ")
-                    .replaceAll("(\\d+)分", "$1м ")
-                    .replaceAll("(\\d+)秒", "$1с")
-                    .replaceAll("失敗，過世", ": ошибка")
-                    .replace("失敗", "ошибка")
-                    .trim();
-            return out;
-        }
+        if ("en".equalsIgnoreCase(language) || (language == null && "EN".equalsIgnoreCase(System.getenv("SCRIPT_LANG"))))
+            return NotificationStrings.english(value);
         boolean simplified=language!=null ? ("zh-Hans".equals(language) || "CN".equalsIgnoreCase(language)) : "CN".equalsIgnoreCase(System.getenv("SCRIPT_LANG"));
         if(!simplified)return value;
-        return value
-                .replace("SpeedBackup 工作仍在進行", "SpeedBackup 工作仍在进行")
-                .replace("我的進程鼠掉了，點此接回目前工作", "我的进程鼠掉了，点此接回当前工作")
-                .replace("SpeedBackup 進度", "SpeedBackup 进度")
-                .replace("SpeedBackup 結果", "SpeedBackup 结果")
-                .replace("SpeedBackup 錯誤", "SpeedBackup 错误")
-                .replace("SpeedBackup 結束提示", "SpeedBackup 结束提示")
-                .replace("SpeedBackup 執行中", "SpeedBackup 执行中")
-                .replace("排程備份", "定时备份")
-                .replace("已略過，條件未達成", "已跳过，条件未达成")
-                .replace("無法啟動，請檢查是否有工作正在執行", "无法启动，请检查是否有工作正在执行");
+        return NotificationStrings.simplified(value);
     }
 
     private static NotificationChannel makeChannel(String id, int importance) {
@@ -1272,12 +1234,7 @@ public class NotificationUtil extends BaseUtil {
 
         String display(String value) {
             if (value == null) return null;
-            String lang = language;
-            if (lang == null || lang.isEmpty() || "TW".equals(lang) || "CN".equals(lang)) {
-                String envLang = System.getenv("SPEEDBACKUP_UI_LANGUAGE");
-                if (envLang != null && !envLang.isEmpty()) lang = envLang;
-            }
-            return notificationText(value, lang);
+            return notificationText(value, language != null && !language.isEmpty() ? language : AppLocale.language());
         }
 
         boolean hasContent() {
@@ -1319,7 +1276,15 @@ public class NotificationUtil extends BaseUtil {
                 else channelAlias = "progress";
             }
             final String ch = channelAlias.toLowerCase(Locale.ROOT);
-            if ("error".equals(ch) || up.contains("ERROR") || up.contains("WARN") || up.contains("FAIL")) {
+            if (!hasProgress && (up.equals("CANCEL") || up.equals("CANCELLED") || up.equals("CANCELED")
+                    || up.matches("(?:OPERATION_)?(?:BACKUP|RESTORE)_CANCEL(?:LED|ED)?"))) {
+                tag = "speedbackup_main";
+                id = 2020;
+                channelAlias = "completion";
+                ongoing = false;
+                autoCancel = true;
+                throttleMs = 0;
+            } else if ("error".equals(ch) || up.contains("ERROR") || up.contains("WARN") || up.contains("FAIL")) {
                 tag = "speedbackup_error";
                 id = 2021;
                 channelAlias = "error";
@@ -1327,6 +1292,15 @@ public class NotificationUtil extends BaseUtil {
                 autoCancel = true;
                 onlyAlertOnce = false;
                 inbox = true;
+            } else if (!hasProgress && ("result".equals(ch) || up.contains("DONE")
+                    || up.contains("RESULT") || up.contains("FINISH"))) {
+                tag = "speedbackup_result";
+                id = 2024;
+                channelAlias = "result";
+                ongoing = false;
+                autoCancel = true;
+                inbox = true;
+                onlyAlertOnce = false;
             } else if ("debug".equals(ch)) {
                 tag = "speedbackup_debug";
                 id = 2023;
@@ -1338,14 +1312,11 @@ public class NotificationUtil extends BaseUtil {
                 onlyAlertOnce = true;
                 if (throttleMs <= 0) throttleMs = 500L;
                 inbox = true;
-                if (hasProgress || "progress".equals(channelAlias)) {
+                if (hasProgress || "progress".equals(ch)) {
                     ongoing = true;
                     autoCancel = false;
                 }
-                if (up.contains("DONE") || up.contains("RESULT") || up.contains("FINISH")) {
-                    ongoing = false;
-                    autoCancel = true;
-                }
+
             }
         }
 
@@ -1361,7 +1332,8 @@ public class NotificationUtil extends BaseUtil {
 
         boolean isUrgent() {
             String up = event == null ? "" : event.toUpperCase(Locale.ROOT);
-            return up.contains("ERROR") || up.contains("WARN") || up.contains("FAIL") || up.contains("DONE") || up.contains("FINISH") || up.contains("RESULT");
+            return up.contains("ERROR") || up.contains("WARN") || up.contains("FAIL")
+                    || (!hasProgress && (up.contains("DONE") || up.contains("FINISH") || up.contains("RESULT")));
         }
 
         boolean isErrorLike() {

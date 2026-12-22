@@ -22,8 +22,13 @@ public final class UnixHttpConnection extends HttpURLConnection {
         super(new URL("http://localhost/")); // Required superclass metadata; never used for transport.
         URI u;
         try{u=URI.create(address);}catch(IllegalArgumentException e){throw new IOException("Invalid Unix endpoint",e);}
-        name=u.getHost();path=u.getRawPath();
-        if(!"unix".equals(u.getScheme())||name==null||!name.matches("sb-ui-[0-9a-f]{64}")||u.getPort()!=-1||u.getRawUserInfo()!=null||u.getRawQuery()!=null||u.getRawFragment()!=null||path==null||!path.matches("/api/[a-z][a-z0-9-]{0,63}"))throw new IOException("Invalid Unix endpoint");
+        name=u.getHost();
+        String query=u.getRawQuery();
+        if(query!=null && (!"/api/schedule-history-log".equals(u.getRawPath()) ||
+                !query.matches("id=[0-9]{13}-[a-fA-F0-9-]{36}&filter=(all|errors)&offset=[0-9]{1,8}&limit=[0-9]{1,4}")))
+            throw new IOException("Invalid history query");
+        path=u.getRawPath()+(query==null?"":"?"+query);
+        if(!"unix".equals(u.getScheme())||name==null||!name.matches("sb-ui-[0-9a-f]{64}")||u.getPort()!=-1||u.getRawUserInfo()!=null||u.getRawFragment()!=null||u.getRawPath()==null||!u.getRawPath().matches("/api/[a-z][a-z0-9-]{0,63}"))throw new IOException("Invalid Unix endpoint");
     }
     @Override public OutputStream getOutputStream()throws IOException {
         if(closed||connected)throw new IOException("Connection already closed or sent");
@@ -40,6 +45,16 @@ public final class UnixHttpConnection extends HttpURLConnection {
             this.detail=detail;
         }
     }
+    /** A caller explicitly disconnected this request while I/O was in flight. */
+    public static final class RequestCancelled extends InterruptedIOException {
+        private RequestCancelled(){super("Session closed");}
+    }
+    private IOException finishFailure(String stage,IOException error,boolean timedOut){
+        // Snapshot caller cancellation before our own disconnect marks the socket closed.
+        boolean cancelled=closed && !timedOut;
+        disconnect();
+        return cancelled ? new RequestCancelled() : transportFailure(stage,error,timedOut);
+    }
     private static IOException transportFailure(String stage,IOException error,boolean timedOut){
         String errno="unavailable";
         Throwable cause=error;
@@ -48,7 +63,9 @@ public final class UnixHttpConnection extends HttpURLConnection {
         }
         // Some Android LocalSocket implementations expose only strerror, not ErrnoException.
         boolean denied=error.getMessage()!=null&&error.getMessage().contains("Permission denied");
-        String detail="stage="+stage+" errno="+errno+" permissionDeniedText="+denied+" connectDeadlineExpired="+timedOut;
+        String category=error instanceof EOFException?"eof":error instanceof SocketTimeoutException?"timeout":
+            error instanceof SocketException?"socket":"io";
+        String detail="stage="+stage+" errno="+errno+" permissionDeniedText="+denied+" connectDeadlineExpired="+timedOut+" kind="+category;
         android.util.Log.w("SpeedBackupNative","unix-transport "+detail+" uid="+android.os.Process.myUid()+" sdk="+android.os.Build.VERSION.SDK_INT);
         return new TransportFailure(detail,error);
     }
@@ -56,7 +73,7 @@ public final class UnixHttpConnection extends HttpURLConnection {
     @Override public int getResponseCode()throws IOException {
         if(responseCode!=-1)return responseCode;
         LocalSocket s=new LocalSocket();
-        synchronized(this){if(closed)throw new IOException("Session closed");socket=s;}
+        synchronized(this){if(closed)throw new RequestCancelled();socket=s;}
         java.util.concurrent.atomic.AtomicBoolean timedOut=new java.util.concurrent.atomic.AtomicBoolean();
         ScheduledFuture<?> timeout=TIMER.schedule(()->{LocalSocket current;synchronized(this){timedOut.set(true);current=socket;}try{if(current!=null)current.close();}catch(IOException ignored){}},getConnectTimeout()>0?getConnectTimeout():5000,TimeUnit.MILLISECONDS);
         String stage="abstract-connect";
@@ -66,7 +83,7 @@ public final class UnixHttpConnection extends HttpURLConnection {
             int peerUid=s.getPeerCredentials().getUid();
             stage="peer-root-check";
             if(peerUid!=0)throw new IOException("Unix peer is not root");
-        }catch(IOException e){disconnect();throw transportFailure(stage,e,timedOut.get());}finally{timeout.cancel(false);}
+        }catch(IOException e){throw finishFailure(stage,e,timedOut.get());}finally{timeout.cancel(false);}
         stage="socket-read-timeout";
         try {
             s.setSoTimeout(getReadTimeout());
@@ -102,7 +119,7 @@ public final class UnixHttpConnection extends HttpURLConnection {
                 @Override public int read(byte[] b,int off,int len)throws IOException{if(len==0)return 0;if(remaining==0)return -1;int n=in.read(b,off,remaining<0?len:(int)Math.min(len,remaining));if(n<0&&remaining>0)throw new EOFException("Truncated Unix response");if(n>0&&remaining>0)remaining-=n;return n;}
             };
             responseCode=code;return code;
-        }catch(IOException e){disconnect();throw transportFailure(stage,e,false);}
+        }catch(IOException e){throw finishFailure(stage,e,false);}
         catch(RuntimeException e){disconnect();throw e;}
     }
     private static String line(InputStream in)throws IOException {

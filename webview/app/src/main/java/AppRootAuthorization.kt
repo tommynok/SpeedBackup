@@ -21,17 +21,17 @@ object AppRootAuthorization {
     private var explicitRetry = false
 
     // Use the explicit app language, not the device locale (including before a catalog loads).
-    private fun localized(hant: String, hans: String, ru: String) = when (NativeLanguage.get()) {
-        "ru" -> ru
+    private fun localized(hant: String, hans: String, en: String) = when (NativeLanguage.get()) {
+        "en" -> en
         "zh-Hans" -> hans
         else -> hant
     }
-    fun title(): String = localized("App Root 授權", "App Root 授权", "Root-доступ (App)")
+    fun title(): String = localized("App Root 授權", "App Root 授权", "App Root Access")
     fun value(): String = when (state) {
-        "granted" -> localized("已授權", "已授权", "Разрешён")
-        "denied" -> localized("未授權（點按重試）", "未授权（点按重试）", "Отклонён (нажмите для повтора)")
-        "unavailable" -> localized("無法確認（點按重試）", "无法确认（点按重试）", "Не удалось проверить (нажмите для повтора)")
-        else -> localized("檢查中…", "检查中…", "Проверка…")
+        "granted" -> localized("已授權", "已授权", "Granted")
+        "denied" -> localized("未授權（點按重試）", "未授权（点按重试）", "Unauthorized (tap to retry)")
+        "unavailable" -> localized("無法確認（點按重試）", "无法确认（点按重试）", "Unable to verify (tap to retry)")
+        else -> localized("檢查中…", "检查中…", "Checking…")
     }
     @JvmStatic fun resume(activity: Activity) = check(activity, false)
     fun retry(activity: Activity) = check(activity, true)

@@ -102,7 +102,8 @@ internal class NativeSpeedTestPage(private val session: NativeSession) : NativeP
         if (!session.finished) {
             close()
             confirmLeave = false
-            session.finish(session.api.post("cancel", ""), returning = true)
+            val reply = session.api.post("cancel", "")
+            session.finish(if (reply.trim() == "closed") "" else reply, returning = true)
         }
     }
 
@@ -183,6 +184,7 @@ internal class NativeSpeedTestPage(private val session: NativeSession) : NativeP
             .put("bytesDone", data.optLong("bytesDone", 0L))
             .put("bytesTotal", data.optLong("bytesTotal", 0L))
             .put("elapsedMs", data.optLong("elapsedMs", 0L))
+            .put("sourceGrade", data.optString("grade", ""))
             .put("grade", data.optString("grade", ""))
             .put("error", data.optString("error", ""))
             .put("cleanupWarning", data.optString("cleanupWarning", ""))

@@ -22,7 +22,7 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
     private android.widget.FrameLayout frame;
     private android.widget.TextView transition;
     private NativeChrome nativeChrome;
-    private NativeSession controller;
+    private volatile NativeSession controller;
     private NativeBackHistory backHistory;
     private String documentAddress;
     String currentDocumentAddress(){return closing ? null : documentAddress;}
@@ -65,7 +65,7 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
         return desktopOrigin&&!closing&&!isFinishing()&&!isDestroyed()&&!isChangingConfigurations()
                 &&!isInMultiWindowMode()&&!isInPictureInPictureMode()&&linked&&sessionReady&&modelReady
                 &&session!=null&&session.isBinderAlive()&&!resumePending&&permissionLaunch==null&&navigationId==null
-                &&!presentationFailed&&renderedGeneration==documentGeneration&&controller!=null&&lastModel!=null
+                &&!presentationFailed&&renderedGeneration==documentGeneration&&controller!=null&&!controller.getFinished()&&lastModel!=null
                 &&lastModel.optLong("handoffDeadline")==0&&!lastModel.optBoolean("returningToMenu");
     }
     private void renderedDesktopWindow(long generation){
@@ -85,7 +85,6 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
     private void updateLanguage(String language){
         if(language==null)return;
         NativeLanguage.set(language);
-        if(!NativeLanguage.get().equals(getPreferences(0).getString("uiLanguage",null)))getPreferences(0).edit().putString("uiLanguage",NativeLanguage.get()).apply();
     }
     private void showTransition(Runnable next){if(!closing){next.run();}}
     private void loadDocument(String address){
@@ -134,7 +133,7 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
                 final NativeChrome.Prepared parent=history.parent(address,prepared);
                 final long preparedAt=android.os.SystemClock.uptimeMillis();
                 main.post(()->{if(!closing&&generation==documentGeneration&&ticket>appliedModelTicket&&layoutKey.equals(modelLayoutKey)){appliedModelTicket=ticket;nativeChrome.applyPrepared(prepared,parent);long now=android.os.SystemClock.uptimeMillis();if(now-requestedAt>250&&now-lastSlowModelDiagnostic>10000&&controller!=null){lastSlowModelDiagnostic=now;controller.diagnostic("native-model-slow:queue:"+(prepareAt-requestedAt)+":prepare:"+(preparedAt-prepareAt)+":apply:"+(now-preparedAt));}applyBars(prepared.getData().optBoolean("fontAdaptive") ? (((int)prepared.getData().optLong("foreground",0xffffffffL)&0xffffff)==0?Color.WHITE:Color.BLACK) : (int)prepared.getData().optLong("background",0xff000000L));presentationFailed=false;transition.setVisibility(View.GONE);notifySession(7);renderedDesktopWindow(generation);if(navigationId!=null){notifyNavigation(navigationId,1);navigationId=null;}}});
-            }catch(Exception e){main.post(()->{if(!closing&&generation==documentGeneration){showError("介面資料驗證失敗："+e.getClass().getSimpleName());if(navigationId!=null){notifyNavigation(navigationId,3);navigationId=null;}}});}
+            }catch(Exception e){main.post(()->{if(!closing&&generation==documentGeneration&&ticket==modelTicket&&ticket>appliedModelTicket&&layoutKey.equals(modelLayoutKey)){showError("介面資料驗證失敗："+e.getClass().getSimpleName());if(navigationId!=null){notifyNavigation(navigationId,3);navigationId=null;}}});}
         });
         drainModels();
     }
@@ -274,23 +273,24 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
         // managers reject a cold start directly into the guardian process.
         // Keep this Activity alive until root binds the existing work; removing
         // its task here would trigger swipe-to-clean policies again.
-        if(session!=null)return;
-        resumePending=true;resumeStarted=false;main.removeCallbacks(resumeTimeout);
+        if(session!=null||resumePending)return;
+        resumePending=true;resumeStarted=false;
+        main.postDelayed(resumeTimeout,25000);
         if(transition!=null)transition.setText(NativeLanguage.text(this,"正在接回目前工作…"));
         if(hasWindowFocus())launchResume();
     }
     private final Runnable resumeTimeout=()->{
         if(resumePending&&session==null&&!isFinishing()){
             resumePending=false;
-            android.widget.Toast.makeText(this,NativeLanguage.text(this,"目前工作無法接回，請重新執行 start.sh"),android.widget.Toast.LENGTH_LONG).show();close();
+            android.widget.Toast.makeText(this,NativeLanguage.text(this,"目前工作無法接回，請重新開啟 SpeedBackup"),android.widget.Toast.LENGTH_LONG).show();close();
         }
     };
     private boolean resumeStarted;
     private void launchResume(){
         if(!resumePending||resumeStarted||closing)return;
-        resumeStarted=true;main.removeCallbacks(resumeTimeout);main.postDelayed(resumeTimeout,25000);
+        resumeStarted=true;
         try{startActivity(new Intent(this,ResumeActivity.class));}
-        catch(RuntimeException e){resumePending=false;close();}
+        catch(RuntimeException e){resumePending=false;main.removeCallbacks(resumeTimeout);close();}
     }
     @Override protected void onNewIntent(Intent intent){
         super.onNewIntent(intent);setIntent(intent);
@@ -321,23 +321,35 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
 
     @Override public void onCreate(Bundle state){
         super.onCreate(state);
-        updateLanguage(getIntent().getStringExtra("uiLanguage")!=null?getIntent().getStringExtra("uiLanguage"):getPreferences(0).getString("uiLanguage","ru"));
+        updateLanguage(getIntent().getStringExtra("uiLanguage")!=null?getIntent().getStringExtra("uiLanguage"):NativeLanguage.saved(this));
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         if(Build.VERSION.SDK_INT>=30)getWindow().setDecorFitsSystemWindows(false);
         frame=new android.widget.FrameLayout(this);
-        nativeChrome=new NativeChrome(this,(id,epoch)->{if("native:refresh".equals(id)){if(controller!=null)controller.refresh();return;}if(controller!=null)controller.dispatch(id,epoch);});
+        nativeChrome=new NativeChrome(this,(id,epoch)->{if("native:refresh".equals(id)){if(controller!=null)controller.refresh();return;}if(controller!=null)controller.dispatch(id,epoch);},(epoch,route)->{
+            NativeSession session=controller;
+            if(session==null || !session.getEpoch().equals(epoch) ||
+                    !(route.equals("schedule-history") || route.startsWith("schedule-history-log?")))
+                throw new java.io.IOException("Expired schedule session");
+            return session.getApi().get(route);
+        });
         frame.addView(nativeChrome.getView(),new android.widget.FrameLayout.LayoutParams(-1,-1));
         transition=new android.widget.TextView(this);transition.setText(NativeLanguage.openingText());transition.setGravity(Gravity.CENTER);transition.setTextSize(18);transition.setPadding(24,24,24,24);transition.setClickable(true);
         boolean dark=(getResources().getConfiguration().uiMode&android.content.res.Configuration.UI_MODE_NIGHT_MASK)==android.content.res.Configuration.UI_MODE_NIGHT_YES;
         transition.setTextColor(dark?Color.WHITE:Color.BLACK);transition.setBackgroundColor(dark?Color.BLACK:Color.rgb(247,247,247));
         frame.addView(transition,new android.widget.FrameLayout.LayoutParams(-1,-1));setContentView(frame);applyBars(dark?Color.BLACK:Color.WHITE);
         frame.setOnApplyWindowInsetsListener((v,insets)->{
+            final int oldTop=safeTop, oldBottom=safeBottom, oldLeft=safeLeft, oldRight=safeRight;
             int keyboard=0;
             if(Build.VERSION.SDK_INT>=30){android.graphics.Insets safe=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());keyboard=insets.getInsets(WindowInsets.Type.ime()).bottom;safeLeft=safe.left;safeTop=safe.top;safeRight=safe.right;safeBottom=keyboard>0?0:safe.bottom;}
             else{int bottom=insets.getSystemWindowInsetBottom();if(bottom>insets.getStableInsetBottom()+80*getResources().getDisplayMetrics().density)keyboard=bottom;safeLeft=insets.getSystemWindowInsetLeft();safeRight=insets.getSystemWindowInsetRight();safeTop=insets.getSystemWindowInsetTop();safeBottom=keyboard>0?0:bottom;}
             // Compose follows animated IME insets on API 30+; avoid snapping the entire
             // root (including wallpaper) to the final keyboard height before the animation.
-            v.setPadding(0,0,0,Build.VERSION.SDK_INT>=30?0:keyboard);if(lastModel!=null)prepareModel(lastModel,documentGeneration);return insets;
+            v.setPadding(0,0,0,Build.VERSION.SDK_INT>=30?0:keyboard);
+            // Transient bar/IME events can deliver the same safe area every frame.
+            // Controller snapshots still take the unconditional model() path.
+            if(lastModel!=null&&(oldTop!=safeTop||oldBottom!=safeBottom||oldLeft!=safeLeft||oldRight!=safeRight))
+                prepareModel(lastModel,documentGeneration);
+            return insets;
         });
         frame.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{if((r-l!=or-ol||b-t!=ob-ot)&&lastModel!=null)prepareModel(lastModel,documentGeneration);});
         getOnBackPressedDispatcher().addCallback(this,new androidx.activity.OnBackPressedCallback(true){

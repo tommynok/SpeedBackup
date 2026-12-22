@@ -10,7 +10,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name)
         self.patch=patch.object(release,'ROOT',self.root);self.patch.start()
-        files={'tools/tools.sh':'new','VERSION':'v2\n','versions.properties':'build=v2\n','source-package.json':json.dumps({'files':['tools/tools.sh','versions.properties','VERSION','source-package.json']}),'webview/embedded/metadata.json':json.dumps({'version':2})}
+        files={'rust/src/main.rs':'new','VERSION':'v2\n','versions.properties':'build=v2\n','source-package.json':json.dumps({'files':['rust/src/main.rs','versions.properties','VERSION','source-package.json']}),'webview/embedded/metadata.json':json.dumps({'version':2})}
         for n in release.ARTIFACTS:files.setdefault(n,'artifact')
         for n,v in files.items():
             p=self.root/n;p.parent.mkdir(parents=True,exist_ok=True);p.write_text(v)
@@ -25,7 +25,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertEqual((self.args.output/'SpeedBackup-v2.apk').read_bytes(), (self.root/'webview/embedded/speedbackup-webview.apk').read_bytes())
         with self.assertRaises(FileExistsError):release.package(self.args)
     def test_changed_sources_invalidate_build(self):
-        (self.root/'tools/tools.sh').write_text('later edit')
+        (self.root/'rust/src/main.rs').write_text('later edit')
         with self.assertRaisesRegex(ValueError,'verified build'):release.package(self.args)
     def test_review_must_match_snapshot(self):
         self.review.write_text(json.dumps({'result':'APPROVED','_reviewed_hashes':{}}))

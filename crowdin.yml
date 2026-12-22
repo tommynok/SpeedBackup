@@ -1,0 +1,16 @@
+# Crowdin configuration for SpeedBackup multi-language localization.
+# Source strings live in i18n/zh-TW.json; translations sync to i18n/<locale>.json.
+# Run `python ci/sync_i18n.py --generate` after pulling Crowdin updates to refresh
+# Rust (`rust/src/ui/i18n_table.rs`) and Android APK (`webview/app/src/main/assets/i18n/`).
+preserve_hierarchy: false
+
+files:
+  - source: /i18n/zh-TW.json
+    translation: /i18n/%locale%.json
+    languages_mapping:
+      locale:
+        zh-TW: zh-TW
+        zh-CN: zh-CN
+        en: en
+        en-US: en
+        en-GB: en

@@ -2,42 +2,47 @@ package com.xayah.dex;
 
 import android.content.Context;
 import android.net.wifi.WifiManager;
-import android.os.Looper;
+import java.util.HashMap;
+import java.util.UUID;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
-/** Platform-only lease. Rust owns discovery and closes stdin when it ends. */
-public final class MulticastGuard {
-    public static void main(String[] args) {
-        // Binder death releases the lease even if the parent or this process dies.
-        // A hard bound also covers an accidentally inherited stdin descriptor.
-        Thread timeout = new Thread(() -> {
-            try { Thread.sleep(25000); } catch (InterruptedException ignored) { }
-            System.exit(2);
-        }, "multicast-lease-timeout");
-        timeout.setDaemon(true);
-        timeout.start();
-        WifiManager.MulticastLock lock = null;
-        int status = 1;
+/** Platform-only lease. Independent leases can overlap across discovery jobs. */
+final class MulticastGuard {
+    private static final HashMap<String, WifiManager.MulticastLock> held = new HashMap<>();
+    private static final ScheduledThreadPoolExecutor timer = new ScheduledThreadPoolExecutor(1, task -> {
+        Thread thread = new Thread(task, "multicast-expiry");
+        thread.setDaemon(true);
+        return thread;
+    });
+    static {
+        timer.setKeepAliveTime(1, TimeUnit.SECONDS);
+        timer.allowCoreThreadTimeOut(true);
+    }
+    static synchronized String acquire() {
+        if (held.size() >= 32) return "";
+        String id = UUID.randomUUID().toString();
         try {
-            Looper.prepareMainLooper();
-            Class<?> activityThread = Class.forName("android.app.ActivityThread");
-            Object thread = activityThread.getMethod("systemMain").invoke(null);
-            Context context = (Context) activityThread.getMethod("getSystemContext").invoke(thread);
-            WifiManager wifi = (WifiManager) context.getSystemService(Context.WIFI_SERVICE);
-            if (wifi == null) throw new IllegalStateException("Wi-Fi service unavailable");
-            lock = wifi.createMulticastLock("SpeedBackup-discovery-" + android.os.Process.myPid());
+            WifiManager wifi = (WifiManager) HiddenApiHelper.getContext().getSystemService(Context.WIFI_SERVICE);
+            WifiManager.MulticastLock lock = wifi.createMulticastLock("SpeedBackup-" + id);
             lock.setReferenceCounted(false);
             lock.acquire();
-            System.out.write('1');
-            System.out.flush();
-            System.in.read();
-            status = 0;
-        } catch (Exception e) {
-            System.err.println("Multicast lease unavailable: " + e.getClass().getSimpleName());
-        } finally {
-            if (lock != null && lock.isHeld()) {
-                try { lock.release(); } catch (Exception ignored) { }
-            }
+            held.put(id, lock);
+            timer.schedule(() -> release(id), 25, TimeUnit.SECONDS);
+            return id;
+        } catch (Exception | LinkageError error) {
+            release(id);
+            return "";
         }
-        System.exit(status);
+    }
+    static synchronized void release(String id) {
+        WifiManager.MulticastLock lock = held.get(id);
+        if (lock == null) return;
+        try {
+            if (lock.isHeld()) lock.release();
+            held.remove(id);
+        } catch (RuntimeException ignored) {
+            // The expiry callback retries an unsuccessful early release.
+        }
     }
 }

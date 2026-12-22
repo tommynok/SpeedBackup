@@ -44,10 +44,22 @@ public final class WorkGuardService extends Service {
     }
 
     private PendingIntent resumeTap;
+    static PendingIntent workTap(Context context, int requestCode){
+        Intent open=new Intent(context,MainActivity.class).setAction("io.github.yawasau.speedbackup.RESUME")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        return PendingIntent.getActivity(context,requestCode,open,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
+    }
+    static PendingIntent launcherWorkTap(Context context, int requestCode){
+        Intent open=new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            .setClass(context,LauncherActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        return PendingIntent.getActivity(context,requestCode,open,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
+    }
     private PendingIntent notificationTap(){
+        // The launcher has its own task. A cold notification must not resume
+        // a retained MainActivity task that still holds a dead frontend's intent.
+        if(detached&&Build.VERSION.SDK_INT>=29)return launcherWorkTap(this,ID);
         if(resumeTap!=null)return resumeTap;
-        Intent open=new Intent(this,MainActivity.class).setAction("io.github.yawasau.speedbackup.RESUME").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        return PendingIntent.getActivity(this,ID,open,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
+        return workTap(this,ID);
     }
     private Notification notification(){
         if(notificationIcon==null)notificationIcon=Icon.createWithBitmap(drawSpeedBackupSmallIconBitmap());
@@ -68,8 +80,8 @@ public final class WorkGuardService extends Service {
             }
         }
         String language=intent==null?null:intent.getStringExtra("uiLanguage");
-        if(language==null)language=getSharedPreferences(PREFS,0).getString("uiLanguage","ru");
-        NativeLanguage.set(language);getSharedPreferences(PREFS,0).edit().putString("uiLanguage",NativeLanguage.get()).commit();updateChannel();
+        if(language==null)language=NativeLanguage.saved(this);
+        NativeLanguage.set(language);updateChannel();
         String socket=intent==null?getSharedPreferences(PREFS,0).getString("guardSocket",null):intent.getStringExtra("guardSocket");
         HostLifeline.connect(socket);getSharedPreferences(PREFS,0).edit().putString("guardSocket",socket).apply();
         // Save capability only in this private process's preferences, never in a notification or log.
@@ -86,15 +98,26 @@ public final class WorkGuardService extends Service {
                 if(result==null){if(++failures>=3){end();return;}}
                 else{failures=0;if(!result.optBoolean("active",false)){end();return;}
                     String language=result.optString("uiLanguage",NativeLanguage.get());
-                    boolean languageChanged=("ru".equals(language)||"zh-Hans".equals(language)||"zh-Hant".equals(language))&&!language.equals(NativeLanguage.get());
-                    if(languageChanged){NativeLanguage.set(language);getSharedPreferences(PREFS,0).edit().putString("uiLanguage",language).apply();updateChannel();}
+                    boolean languageChanged=("zh-Hans".equals(language)||"zh-Hant".equals(language)||"en".equals(language))&&!language.equals(NativeLanguage.get());
+                    if(languageChanged){NativeLanguage.set(language);updateChannel();}
                     boolean next=!result.optBoolean("attached",false);if(next!=detached||languageChanged){detached=next;getSystemService(NotificationManager.class).notify(ID,notification());}}
                 boolean events=result!=null&&result.optBoolean("eventDriven",false);
                 if(events)poll(ticket,true);
                 else main.postDelayed(()->poll(ticket,false),5000); // Legacy backend / failure recovery.
             });});
     }
-    private void end(){gone=true;++generation;getSharedPreferences(PREFS,0).edit().remove(KEY).commit();stopForeground(STOP_FOREGROUND_REMOVE);stopSelf();}
+    private void end(){
+        gone=true;++generation;getSharedPreferences(PREFS,0).edit().remove(KEY).commit();
+        {
+            try{
+                NotificationManager manager=getSystemService(NotificationManager.class);
+                if(manager!=null)for(android.service.notification.StatusBarNotification entry:manager.getActiveNotifications()){
+                    if(entry.getId()==LiveUpdateNotifier.NOTIFICATION_ID&&entry.isOngoing())manager.cancel(entry.getTag(),entry.getId());
+                }
+            }catch(RuntimeException unavailable){}
+        }
+        stopForeground(STOP_FOREGROUND_REMOVE);stopSelf();
+    }
     @Override public void onTaskRemoved(Intent root){detached=true;getSystemService(NotificationManager.class).notify(ID,notification());super.onTaskRemoved(root);}
     @Override public IBinder onBind(Intent intent){return null;}
     @Override public void onDestroy(){gone=true;++generation;main.removeCallbacksAndMessages(null);worker.shutdownNow();super.onDestroy();}

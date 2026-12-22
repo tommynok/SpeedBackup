@@ -21,7 +21,28 @@ INPUTS = ['webview/app/build.gradle.kts', 'dex/app/build.gradle.kts',
 NS = {'m': 'http://maven.apache.org/POM/4.0.0'}
 
 def hashes():
-    return {n: hashlib.sha256((ROOT / n).read_bytes()).hexdigest() for n in INPUTS}
+    # sync_version.ps1 rewrites only the local crate version on each release.
+    # Validate it against VERSION before normalizing it. Keep every other byte
+    # (including dependency versions, checksums and Gradle inputs) pinned.
+    release = (ROOT / 'VERSION').read_text(encoding='utf-8').strip()
+    if not re.fullmatch(r'v[0-9]{3,4}', release):
+        raise ValueError('Invalid release version')
+    version = f'{int(release[1:])}.0.0'.encode('ascii')
+    headers = {'rust/Cargo.toml': b'[package]', 'rust/Cargo.lock': b'[[package]]'}
+    result = {}
+    for name in INPUTS:
+        raw = (ROOT / name).read_bytes()
+        if name in headers:
+            prefix = headers[name] + b'\nname = "speedbackup-native-rs"\nversion = "'
+            declaration = prefix + version + b'"\n'
+            if raw.count(declaration) != 1:
+                raise ValueError(
+                    f'{name}: expected one {headers[name].decode()} block starting with '
+                    f'speedbackup-native-rs and version {version.decode()} on consecutive LF lines. '
+                    'Check the package layout and run sync_version.ps1 if the version is stale.')
+            raw = raw.replace(declaration, prefix + b'0.0.0"\n')
+        result[name] = hashlib.sha256(raw).hexdigest()
+    return result
 
 def secure_url(value):
     value = value.strip().replace('http://', 'https://', 1)

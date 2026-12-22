@@ -21,6 +21,17 @@ final class NativeFileClient {
     private static Long started;
     private static boolean ready;
     private static boolean uncertain;
+    static final class ClearedThenLive extends IOException {}
+    static boolean confirmedRespawn(String state, int rc, String[] args, String body) {
+        return "done".equals(state) && rc == 76 && args.length == 6
+                && "internal-tree-clear-if-gone".equals(args[0]) && "user".equals(args[3])
+                && "watch-respawn".equals(args[5])
+                && (body.startsWith("INTERNAL_TREE_CLEAR_OK ") || body.contains("\nINTERNAL_TREE_CLEAR_OK "))
+                && body.indexOf("INTERNAL_TREE_CLEAR_OK ") == body.lastIndexOf("INTERNAL_TREE_CLEAR_OK ")
+                && body.contains("\nINTERNAL_CLEAR_COMPLETE_THEN_LIVE\nINTERNAL_QUIET_DONE rc=76 ")
+                && body.endsWith("\n")
+                && !body.contains("INTERNAL_TREE_FAILED");
+    }
     static final class OperationFailure extends IOException {
         final int code;
         OperationFailure(int code){super("file operation failed rc="+code);this.code=code;}
@@ -52,15 +63,15 @@ final class NativeFileClient {
         need(new File(dir,"f.sock").getPath().getBytes(StandardCharsets.UTF_8).length<104,"file RPC socket path too long");
         need(dir.mkdir(),"cannot create file RPC directory");Os.chmod(dir.getPath(),0700);privateDir(dir);
         String selected=System.getenv("SPEEDBACKUP_FILEOPS_NATIVE");
-        if(selected==null || selected.isEmpty()) {String cg=CgroupFreezeUtil.nativeHelperPath();need(cg!=null,"native helper missing");selected=new File(new File(cg).getParentFile(),"speednative").getPath();}
+        if(selected==null || selected.isEmpty()) {String cg=NativeHelperLocator.nativeHelperPath();need(cg!=null,"native helper missing");selected=new File(new File(cg).getParentFile(),"speednative").getPath();}
         File helper=new File(selected).getCanonicalFile();
         StructStat exe=Os.stat(helper.getPath());need(OsConstants.S_ISREG(exe.st_mode)&&exe.st_uid==0&&(exe.st_mode&0022)==0,"unsafe native executable");
         int owner=android.os.Process.myPid();Long ownerStart=DaemonBootstrap.readProcStarttime(owner);need(ownerStart!=null,"owner missing");
         socket=new File(dir,"f.sock");
         File listening=new File(dir,"listening");
         try(EventGate events=new EventGate(dir)) {
-            process=new ProcessBuilder(helper.getPath(),"speedscan","file-daemon",socket.getPath(),Integer.toString(owner),ownerStart.toString())
-                .redirectErrorStream(true).redirectOutput(new File(dir,"daemon.log")).start();
+            process=NativeHelperLocator.startPinned(new ProcessBuilder(helper.getPath(),"speedscan","file-daemon",socket.getPath(),Integer.toString(owner),ownerStart.toString())
+                .redirectErrorStream(true).redirectOutput(new File(dir,"daemon.log")));
             events.child(process);
             pid=processPid(process);need(pid>1,"file RPC PID unavailable");started=DaemonBootstrap.readProcStarttime(pid);
             long until=SystemClock.elapsedRealtimeNanos()+TimeUnit.SECONDS.toNanos(5);
@@ -139,6 +150,7 @@ final class NativeFileClient {
                     Arrays.asList(diagnostics.split("\n")).contains("PKG_GONE_LIVE_BEFORE_MUTATION")) {
                 return false;
             }
+            if (confirmedRespawn(r.state, r.rc, args, diagnostics)) throw new ClearedThenLive();
             if(r.rc!=0) {
                 System.err.write(r.body);System.err.flush();
                 throw new OperationFailure(r.rc);
@@ -154,6 +166,9 @@ final class NativeFileClient {
             DiagnosticLog.write("root_daemon_diagnostic.log", diagnostics
                 + "FILE_RPC_OK command="+args[0]+" elapsedMs="+(SystemClock.elapsedRealtime()-begin)+" ensureMs="+ensureMs);
             return true;
+        } catch(ClearedThenLive live) {
+            System.err.println("FILE_RPC_CLEARED_THEN_LIVE request="+request);
+            throw live;
         } catch(Exception e){
             if(e instanceof TransportFailure && ((TransportFailure)e).written)uncertain=true;
             if(e instanceof OperationFailure && ((OperationFailure)e).code==125)uncertain=true;

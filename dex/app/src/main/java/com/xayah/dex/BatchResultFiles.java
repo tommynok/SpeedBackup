@@ -31,10 +31,15 @@ final class BatchResultFiles {
                 || !row.has("items") || (row.has("errors") && row.getAsJsonArray("errors").size() > 0)) return false;
         boolean seen = false;
         for (JsonElement e : row.getAsJsonArray("items")) {
-            JsonObject r = e.getAsJsonObject().getAsJsonObject("result");
+            JsonObject item = e.getAsJsonObject();
+            JsonObject r = item.getAsJsonObject("result");
+            if (text(r, "name").equals("PARTIAL") && text(item, "category").equals("uidScope")
+                    && text(item, "action").equals("skipped_shared_uid")) {
+                seen = true;
+                continue;
+            }
             if (text(r, "name").equals("OK")) continue;
-            if (!text(r, "name").equals("PARTIAL") || !text(r, "message").equals("shared UID: preserved other packages' UID mode")) return false;
-            seen = true;
+            return false;
         }
         return seen;
     }
@@ -92,6 +97,7 @@ final class BatchResultFiles {
         if (!base.isAbsolute() || base.getParentFile() == null || !base.getParentFile().isDirectory()) {
             throw new IOException("result prefix must have an existing absolute parent");
         }
+        Files.deleteIfExists(new File(prefix + ".summary").toPath());
         Files.write(new File(prefix + ".issues").toPath(), issues.toString().getBytes(StandardCharsets.UTF_8));
         Files.write(new File(prefix + ".ssaid").toPath(), ssaid.toString().getBytes(StandardCharsets.UTF_8));
         Files.write(new File(prefix + ".power").toPath(), (powerProblems + "\n").getBytes(StandardCharsets.UTF_8));

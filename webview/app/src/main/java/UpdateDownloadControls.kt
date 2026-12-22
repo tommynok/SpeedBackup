@@ -27,8 +27,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.Channel
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
+import android.database.ContentObserver
+import android.os.Build
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 
 internal data class Transfer(val status:Int,val downloaded:Long=0,val total:Long=-1,val reason:Int=0)
@@ -51,6 +56,69 @@ internal class UpdateDownload(private val context:Context, val release:ApkReleas
             .setDestinationInExternalFilesDir(context,Environment.DIRECTORY_DOWNLOADS,filename)
         return manager.enqueue(request).also { prefs.edit().putLong(key,it).apply() }
     }
+    // Subscribe before taking the initial snapshot. Keep one pending
+    // notification if the provider changes during a query.
+    suspend fun observe(id:Long, consume:suspend (Transfer)->Boolean) {
+        if(id < 0) { consume(Transfer(0)); return }
+        val changes = Channel<Unit>(Channel.CONFLATED)
+        val observer = object:ContentObserver(null) {
+            override fun onChange(selfChange:Boolean) { changes.trySend(Unit) }
+            override fun onChange(selfChange:Boolean, uri:Uri?) {
+                val changed = uri?.lastPathSegment?.toLongOrNull()
+                if(changed == null || changed == id) changes.trySend(Unit)
+            }
+        }
+        val receiver = object:BroadcastReceiver() {
+            override fun onReceive(context:Context, intent:Intent) {
+                if(intent.action == DownloadManager.ACTION_DOWNLOAD_COMPLETE &&
+                    intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID,-1) == id) changes.trySend(Unit)
+            }
+        }
+        val filter = IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
+        val resolver = context.contentResolver
+        var registered = false
+        var observing = false
+        try {
+            // DownloadProvider may use another UID. Always query and validate
+            // the APK independently, even after a matching broadcast.
+            try {
+                if(Build.VERSION.SDK_INT >= 33) context.registerReceiver(receiver,filter,Context.RECEIVER_EXPORTED)
+                else @Suppress("DEPRECATION") context.registerReceiver(receiver,filter)
+                registered = true
+            } catch (_:SecurityException) {
+                // The provider may still deliver progress and completion changes.
+            }
+            try {
+                resolver.registerContentObserver(Uri.parse("content://downloads/my_downloads"),true,observer)
+                observing = true
+            } catch (_:SecurityException) {
+                // Restricted providers may still deliver ACTION_DOWNLOAD_COMPLETE.
+            } catch (_:IllegalArgumentException) {
+                // Some vendor providers reject descendant observation.
+            }
+            while(true) {
+                val state = withContext(Dispatchers.IO) { query(id) }
+                if(!consume(state)) return
+                when(state.status) {
+                    DownloadManager.STATUS_RUNNING -> {
+                        // A silent provider must not leave progress frozen. Each
+                        // real callback cancels the watchdog and resumes immediately.
+                        withTimeoutOrNull(if(observing) 5_000L else 2_000L) { changes.receive() }
+                    }
+                    DownloadManager.STATUS_PENDING, DownloadManager.STATUS_PAUSED -> {
+                        if(observing && registered) changes.receive()
+                        else withTimeoutOrNull(15_000L) { changes.receive() }
+                    }
+                    else -> return
+                }
+            }
+        } finally {
+            changes.close()
+            if(observing) runCatching { resolver.unregisterContentObserver(observer) }
+            if(registered) runCatching { context.unregisterReceiver(receiver) }
+        }
+    }
+
     fun query(id:Long):Transfer {
         if(id<0)return Transfer(0)
         return manager.query(DownloadManager.Query().setFilterById(id))?.use { cursor ->
@@ -175,18 +243,21 @@ internal class UpdateDownload(private val context:Context, val release:ApkReleas
     var error by remember(download){mutableStateOf("")}
     LaunchedEffect(download,id){
         try {
-            while(true){
-                val state=withContext(Dispatchers.IO){download.query(id)}
+            val watched = id
+            download.observe(watched) { state ->
+                if(id != watched) return@observe false
                 if(state.status==DownloadManager.STATUS_SUCCESSFUL){
                     val valid=withContext(Dispatchers.IO){runCatching{download.validate()}.isSuccess}
                     if(!valid){
-                        withContext(Dispatchers.IO){download.discard(id)}
-                        transfer=Transfer(0);error=label("下載的 APK 無法驗證套件、版本或簽章");id=-1;break
+                        if(id != watched) return@observe false
+                        withContext(Dispatchers.IO){download.discard(watched)}
+                        transfer=Transfer(0);error=label("下載的 APK 無法驗證套件、版本或簽章");id=-1
+                        return@observe false
                     }
                 }
+                if(id != watched) return@observe false
                 transfer=state
-                if(state.status !in listOf(DownloadManager.STATUS_PENDING,DownloadManager.STATUS_RUNNING,DownloadManager.STATUS_PAUSED))break
-                delay(500)
+                true
             }
         } catch(e:kotlinx.coroutines.CancellationException){throw e}
         catch(e:Exception){error=e.localizedMessage.orEmpty();transfer=Transfer(0)}

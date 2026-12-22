@@ -1,0 +1,61 @@
+--- a/source3/libsmb/cliconnect.c
++++ b/source3/libsmb/cliconnect.c
+@@ -26,6 +26,7 @@
+ #include "libads/ads_status.h"
+ #include "libsmb/namequery.h"
+ #include "../libcli/auth/libcli_auth.h"
++#include "libcli/smb/smb2_constants.h"
+ #include "auth/credentials/credentials.h"
+ #include "auth/gensec/gensec.h"
+ #include "auth/ntlmssp/ntlmssp.h"
+@@ -833,6 +834,13 @@
+ 
+ 	state->is_anonymous = cli_credentials_is_anonymous(state->auth_generic->credentials);
+ 
++	if (getenv("SB_SMB_REQUIRE_IDENTITY") != NULL &&
++	    (state->is_anonymous ||
++	     smbXcli_conn_protocol(cli->conn) < PROTOCOL_SMB2_02)) {
++		tevent_req_nterror(req, NT_STATUS_LOGON_FAILURE);
++		return tevent_req_post(req, ev);
++	}
++
+ 	status = auth_generic_client_start(state->auth_generic,
+ 					   GENSEC_OID_SPNEGO);
+ 	if (tevent_req_nterror(req, status)) {
+@@ -962,6 +970,21 @@
+ 			session = state->cli->smb2.session;
+ 		} else {
+ 			session = state->cli->smb1.session;
++		}
++
++		/* Inspect SESSION_SETUP before Samba normalizes a guest login.
++		 * The convenience is_guest helper can mask flags under signing. */
++		if (getenv("SB_SMB_REQUIRE_IDENTITY") != NULL &&
++		    (session == NULL ||
++		     smbXcli_conn_protocol(state->cli->conn) < PROTOCOL_SMB2_02 ||
++		     (smb2cli_session_get_flags(session) &
++		      (SMB2_SESSION_FLAG_IS_GUEST | SMB2_SESSION_FLAG_IS_NULL)))) {
++			if (session != NULL &&
++			    smbXcli_conn_protocol(state->cli->conn) >= PROTOCOL_SMB2_02) {
++				fprintf(stderr, "SB_SMB_GUEST_REJECTED\n");
++			}
++			tevent_req_nterror(req, NT_STATUS_LOGON_FAILURE);
++			return;
+ 		}
+ 
+ 		is_guest = smbXcli_session_is_guest(session);
+--- a/lib/cmdline/cmdline.c
++++ b/lib/cmdline/cmdline.c
+@@ -1121,6 +1121,12 @@
+ 					"Failed to set parse authentication file!\n");
+ 				exit(1);
+ 			}
++			/* -A always means an explicit identity, including DFS reconnects. */
++			if (cli_credentials_is_anonymous(creds) ||
++			    setenv("SB_SMB_REQUIRE_IDENTITY", "1", 1) != 0) {
++				fprintf(stderr, "session setup failed: NT_STATUS_LOGON_FAILURE\n");
++				exit(1);
++			}
+ 			skip_password_callback = true;
+ 		}
+ 		break;

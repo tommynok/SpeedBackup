@@ -15,9 +15,6 @@ final class RunStateCleanup {
         },
         UID_NETWORK("uidnet-cleanup", "SPEEDBACKUP_UID_NETBLOCK_STATE_DIR", ".speedbackup_uid_netblock_state") {
             String release(String reason) { return UidNetworkBlockUtil.cleanupStalePersistentStates(reason,0); }
-        },
-        CGROUP("cgroup-cleanup", "SPEEDBACKUP_CGROUP_FREEZER_STATE_FILE", ".speedbackup_cgroup_freezer_state") {
-            String release(String reason) { return CgroupFreezeUtil.cleanupStalePersistentStates(reason,0); }
         };
         final String operation;
         final String environment, basename;
@@ -42,6 +39,16 @@ final class RunStateCleanup {
         String tmp = System.getenv("TMPDIR");
         if (tmp != null && tmp.contains(".run_") && !tmp.isEmpty()) return tmp;
         return GuardLifecycle.fallbackRunDirectory();
+    }
+    /** Only the Binder wake restriction is recovered here, on request from Rust. */
+    public static void main(String[] args) {
+        try {
+            if (android.os.Process.myUid()!=0 || args.length!=3) throw new IllegalArgumentException();
+            HiddenApiBypassBridge.installExemptionsOnce();
+            String result=GuardEvents.facts(new String[]{"wake",args[0],args[1],args[2]},null);
+            System.out.print(result);
+            System.exit("SKIP".equals(result)?0:OperationResult.exitCode(result,"wake-restore-package"));
+        } catch(Exception e) { System.exit(1); }
     }
     private static final Resource[] RESOURCES=Resource.values();
     static String run(String reason) {

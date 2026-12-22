@@ -6,7 +6,7 @@ import unittest
 import zipfile
 from pathlib import Path
 
-from runtime_hashes import REQUIRED_TOOLS, parse_manifest, synchronize, verify_apk
+from runtime_hashes import REQUIRED_TOOLS, parse_manifest, synchronize, verify_apk, verify_runtime_layout
 
 
 class RuntimeHashesTest(unittest.TestCase):
@@ -24,20 +24,31 @@ class RuntimeHashesTest(unittest.TestCase):
             rows.append(f"{name} {hashlib.sha256(data).hexdigest()}\n")
         self.rows = "".join(rows).encode()
         self.manifest.write_bytes(self.rows)
-        (self.tools / "tools.sh").write_text("#!/system/bin/sh\n", encoding="ascii")
 
     def check(self):
         synchronize(self.manifest, self.tools, {}, check=True)
 
-    def test_script_without_hash_table_and_modified_tool(self):
+    def test_no_legacy_runtime(self):
+        (self.root / "gradlew").write_text("#!/bin/sh")
+        verify_runtime_layout(self.root)
+        for old in ("start.sh", "tools/tools.sh", "tools/sub/new.sh", "tools/busybox",
+                    "tools/cmd", "tools/find", "tools/jq", "tools/keycheck"):
+            path = self.root / old
+            path.parent.mkdir(exist_ok=True)
+            path.touch()
+            with self.subTest(old=old), self.assertRaisesRegex(ValueError, "Retired"):
+                verify_runtime_layout(self.root)
+            path.unlink()
+
+    def test_modified_tool(self):
         self.check()
-        (self.tools / "busybox").write_bytes(b"changed")
-        with self.assertRaisesRegex(ValueError, "busybox: runtime SHA mismatch"):
+        (self.tools / "tar").write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "tar: runtime SHA mismatch"):
             self.check()
 
     def test_exact_inventory(self):
         rows = self.rows.splitlines(keepends=True)
-        for invalid in [rows[1:], rows + rows[:1], rows + [rows[0].replace(b"busybox ", b"extra ")]]:
+        for invalid in [rows[1:], rows + rows[:1], rows + [rows[0].replace(b"classes.dex ", b"extra ")]]:
             with self.subTest(rows=len(invalid)), self.assertRaises(ValueError):
                 parse_manifest(b"".join(invalid))
 
@@ -51,7 +62,7 @@ class RuntimeHashesTest(unittest.TestCase):
         after = parse_manifest(self.manifest.read_bytes())
         self.assertEqual([n for n in before if before[n] != after[n]], ["classes.dex"])
         with self.assertRaises(ValueError):
-            synchronize(self.manifest, self.tools, {"busybox": built}, check=False)
+            synchronize(self.manifest, self.tools, {"tar": built}, check=False)
 
     def test_packaged_tools_and_build_only_manifest(self):
         entries = parse_manifest(self.rows)
@@ -67,7 +78,11 @@ class RuntimeHashesTest(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         verify_apk(apk, entries)
                 else:
+                    apk.writestr("assets/backend/tools/soc.json", b"{}")
                     verify_apk(apk, entries)
+                    apk.writestr("assets/backend/tools/busybox", b"old")
+                    with self.assertRaisesRegex(ValueError, "Unexpected APK"):
+                        verify_apk(apk, entries)
 
 
 if __name__ == "__main__":

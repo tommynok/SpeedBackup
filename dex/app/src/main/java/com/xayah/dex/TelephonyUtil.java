@@ -333,6 +333,29 @@ public final class TelephonyUtil {
         restore.finish();
         if(input.read()!=-1)throw new IOException("EXTRA_FRAME");
     }
+    static String probeSnapshot(String spec) throws Exception {
+        String[] parts = spec == null ? new String[0] : spec.split("\t", -1);
+        if (parts.length != 2 || !(parts[0].equals("messages") || parts[0].equals("calls")) || !parts[1].matches("[0-9]{1,5}")) {
+            throw new IOException("INVALID_PROBE_SPEC");
+        }
+        if (Process.myUid() != 0) throw new IOException("ROOT_REQUIRED");
+        int user = Integer.parseInt(parts[1]);
+        String group = parts[0];
+        android.content.Context context = HiddenApiHelper.getContext();
+        android.os.UserManager users = (android.os.UserManager) context.getSystemService(android.content.Context.USER_SERVICE);
+        if (users.getClass().getMethod("getUserInfo", int.class).invoke(users, user) == null) throw new IOException("USER_NOT_FOUND");
+        if (!users.isUserUnlocked(android.os.UserHandleHidden.of(user))) throw new IOException("USER_LOCKED_OR_STOPPED");
+        ContentResolver localResolver = new FakeContext(context, true, user, user != 0).getContentResolver();
+        StringBuilder out = new StringBuilder();
+        for (String k : group.equals("messages") ? fields("sms mms") : fields("calls")) {
+            try (Cursor c = localResolver.query(uri(path(k)), null, null, null, "_id ASC")) {
+                if (c == null) throw new IOException("PROVIDER_QUERY_NULL");
+                out.append("PROVIDER_OK kind=").append(k).append('\n');
+            }
+        }
+        return out.toString();
+    }
+
     public static void main(String[] args) {
         int rc=0;
         try {

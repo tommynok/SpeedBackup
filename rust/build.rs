@@ -6,7 +6,6 @@ fn main() {
     println!("cargo:rerun-if-changed={}", path.display());
     let keys = [
         "build",
-        "script",
         "dex",
         "cgfreezer",
         "eventwait",
@@ -25,7 +24,11 @@ fn main() {
         .filter(|s| !s.is_empty() && !s.starts_with('#'))
     {
         let (key, version) = line.split_once('=').expect("Invalid version entry");
-        assert!(keys.contains(&key), "Unknown version component: {key}");
+        // Validate legacy metadata but never export a retired component.
+        assert!(
+            key == "script" || keys.contains(&key),
+            "Unknown version component: {key}"
+        );
         assert!(
             matches!(version.len(), 4 | 5)
                 && version.starts_with('v')

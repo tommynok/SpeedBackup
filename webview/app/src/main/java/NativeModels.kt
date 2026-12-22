@@ -39,7 +39,10 @@ internal class NativeControls {
         return node(key,"select",label){kind,text,_->if(kind=="value"&&text in expanded.map{it.first})action(text)}
             .put("value",value).put("options",arr(expanded.map{obj("value" to it.first,"label" to it.second,"disabled" to false)}))
     }
-    fun group(key:String,layout:String,children:List<JSONObject>,label:String="")=node(key,"group",label).put("layout",layout).put("children",arr(children))
+    fun group(key:String,layout:String,children:List<JSONObject>,label:String="")=node(key,"group",label).put("layout",layout).put("children",arr(children)).apply {
+        // All setting rows must satisfy validateNativeDocument, including action-only rows.
+        if(layout=="setting")put("detail","")
+    }
     fun screen(key:String,title:String,nodes:List<JSONObject>,footer:List<JSONObject>,hint:String="",subtitle:String="")=
         obj("key" to key,"title" to title,"eyebrow" to "SpeedBackup","subtitle" to subtitle,"hint" to hint,"cancel" to "取消","nodes" to arr(nodes),"footer" to arr(footer))
 }
@@ -51,6 +54,9 @@ internal fun encodeSettings(fields:List<JSONObject>):String=fields.joinToString(
     val key=field.getString("key");require(key.matches(settingsKeyPattern))
     key+"\t"+field.getString("value").toByteArray(Charsets.UTF_8).joinToString(""){"%02x".format(it.toInt() and 255)}
 }
+
+internal val appBadgeSortOptions = listOf("xposed" to "Xposed 優先", "new" to "新應用優先")
+private val selectionSortKeys = setOf("name", "size", "selected") + appBadgeSortOptions.map { it.first }
 
 internal class NativeSelection(private val context:android.content.Context) {
     var apps=emptyList<JSONObject>();private set
@@ -73,7 +79,7 @@ internal class NativeSelection(private val context:android.content.Context) {
         synchronized(prefs){
             if(prefs.getString("owner",null)!=memoryOwner || prefs.getString("sourceRevision",null)!=sourceRevision)return
             val edits=prefs.edit()
-            for(row in rows)if(!row.optBoolean("removed")&&!row.optBoolean("missingMetadata")){
+            for(row in rows)if(!row.optBoolean("rescue")&&!row.optBoolean("removed")&&!row.optBoolean("missingMetadata")){
                 val value=if(!row.getBoolean("selected"))0 else if(row.getBoolean("apk"))2 else 1
                 edits.putInt(memoryKey(row),value)
             }
@@ -93,7 +99,7 @@ internal class NativeSelection(private val context:android.content.Context) {
         require(apps.size<=100000&&apps.map{it.getString("pkg")}.toSet().size==apps.size)
         lease=draft.substringBefore('\n');require(lease.matches(selectionLeasePattern))
         saved=JSONObject(draft.substringAfter('\n',"{}"))
-        page=saved.optInt("page",0).coerceAtLeast(0);search=saved.optString("search");filter=saved.optString("filter","all").takeIf{it in setOf("all","yes","no")}?:"all";sort=saved.optString("sort","name").takeIf{it in setOf("name","size","selected")}?:"name"
+        page=saved.optInt("page",0).coerceAtLeast(0);search=saved.optString("search");filter=saved.optString("filter","all").takeIf{it in setOf("all","yes","no")}?:"all";sort=saved.optString("sort","name").takeIf{it in selectionSortKeys}?:"name"
         saved.optJSONObject("timeline")?.let{value->
             val kind=value.optString("mode")
             val sources=value.optJSONArray("sources")
@@ -165,6 +171,15 @@ internal class NativeSelection(private val context:android.content.Context) {
             compareBy<JSONObject> { !it.getString("pkg").startsWith("@picker:") }
                 .thenBy { !it.getBoolean("selected") }
         )
+        "xposed", "new" -> {
+            val badges = if (sort == "xposed") setOf("Xposed") else setOf("新增應用", "新增項目")
+            val (systemItems, applications) = list.partition { it.getString("pkg").startsWith("@picker:") }
+            val (priority, other) = applications.partition { app ->
+                !app.optBoolean("removed") && !app.optBoolean("missingMetadata") &&
+                    app.optString("badge").split(" · ").any { it in badges }
+            }
+            systemItems + priority + other
+        }
         else -> list
     }
     fun filtered():List<JSONObject> {
@@ -183,6 +198,26 @@ internal class NativeSelection(private val context:android.content.Context) {
         return applySort(result.sortedBy{val v=searchText.getValue(it).lowerLabel;if(v.startsWith(q))0 else if(v.contains(q))1 else 2})
     }
     fun draft(extra:JSONObject=JSONObject()):String=lease+"\n"+extra.put("sourceRevision",sourceRevision).put("timeline",timeline).put("page",page).put("search",search).put("filter",filter).put("sort",sort)
-        .put("choices",arr(changed().filterNot{it.optBoolean("removed")}.map{arr(listOf(it.getString("pkg"),it.getBoolean("selected"),it.getBoolean("apk")))})).toString()
-    fun submission():String=apps.filterNot{it.optBoolean("removed")}.joinToString("\n"){it.getString("pkg")+"\t"+(if(it.getBoolean("selected"))1 else 0)+"\t"+(if(it.getBoolean("apk"))1 else 0)}
+        .put("choices",arr(changed().filterNot{it.optBoolean("removed")||it.optBoolean("rescue")}.map{arr(listOf(it.getString("pkg"),it.getBoolean("selected"),it.getBoolean("apk")))})).toString()
+    fun offerRecovery(items:JSONObject,remote:Boolean){
+        if(items.length()==0)return
+        val rows=if(remote)items.keys().asSequence().sorted().mapIndexed{i,name->
+            obj("pkg" to "@rescue:$i","label" to name,"original" to false,"originalApk" to false)
+        }.toList() else apps.filter{!it.optBoolean("removed")&&items.has(it.getString("label"))}
+        for(row in rows)row.put("rescue",true).put("original",false).put("originalApk",false).put("selected",false).put("apk",false)
+            .put("missingMetadata",true).put("dataBytes",items.getLong(row.getString("label")))
+        if(remote)apps=apps+rows
+    }
+    fun submission():String=buildList<String>{
+        for(row in apps){
+            if(row.optBoolean("removed"))continue
+            if(!row.getString("pkg").startsWith("@rescue:"))add(row.getString("pkg")+"\t"+(if(row.getBoolean("selected"))1 else 0)+"\t"+(if(row.getBoolean("apk"))1 else 0))
+            if(row.optBoolean("rescue")&&row.getBoolean("selected")){
+                val path=row.optString("destination")
+                require(!row.optBoolean("missingMetadata")&&path.startsWith("/")){"請先選擇恢復路徑"}
+                add("@rescue:"+row.getString("label")+"\t"+path)
+            }
+        }
+    }.joinToString("\n")
+
 }

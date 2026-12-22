@@ -20,13 +20,6 @@ public final class PowerNotifyUtil {
             "waiting", "countdown", "deferred", "cancelled", "shutting_down", "error", "closed", "simulated"));
 
     public static void main(String[] args) {
-        if (args.length == 3 && "coordinate".equals(args[0])) {
-            FutureTask<Void> coordinator = new FutureTask<>(() -> { PowerCompletion.run(args[1], args[2], STORE); return null; });
-            Thread owner = new Thread(coordinator, "power-completion"); owner.setDaemon(true); owner.start();
-            try { coordinator.get(250, TimeUnit.SECONDS); }
-            catch (Exception ignored) { coordinator.cancel(true); try { owner.join(1000); } catch (InterruptedException e) { Thread.currentThread().interrupt(); } }
-            System.exit(0);
-        }
         // A daemon worker bounds DNS, TLS, response reads and retries together.
         FutureTask<String> task = new FutureTask<>(() -> execute(args, STORE));
         Thread thread = new Thread(task, "power-notify"); thread.setDaemon(true); thread.start();
@@ -56,7 +49,7 @@ public final class PowerNotifyUtil {
     }
 
     static synchronized String localJob(String[] args) throws Exception {
-        if(args.length==0 || !Arrays.asList("begin","prepare-workers").contains(args[0]))throw new IOException("local command");
+        if(args.length==0 || !"begin".equals(args[0]))throw new IOException("local command");
         return execute(args,STORE);
     }
     static String execute(String[] args, File store) throws Exception {
@@ -81,8 +74,7 @@ public final class PowerNotifyUtil {
         }
         secure(store, true);
         boolean originCheck = "match-origin".equals(command) && args.length == 3;
-        boolean preparation="prepare-workers".equals(command)&&args.length==7;
-        if ((!originCheck && !preparation && args.length != 2) || !args[1].matches("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")) throw new IOException();
+        if ((!originCheck && args.length != 2) || !args[1].matches("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")) throw new IOException();
         String id = args[1]; File dir = new File(store, id); secure(dir, true);
         JsonObject job = JsonParser.parseString(read(new File(dir, "job.json"), 2048)).getAsJsonObject();
         String base = origin(job.get("origin").getAsString()); validateTransport(base, true);
@@ -92,17 +84,8 @@ public final class PowerNotifyUtil {
             if (!base.equals(origin(args[2]))) throw new IOException();
             return "MATCH";
         }
-        if(preparation){
-            Files.deleteIfExists(new File(dir,"ready").toPath());
-            // Validate origin/result before publishing either workers or ready.
-            if(!base.equals(origin(args[6])))throw new IOException("origin");
-            File run=GuardLifecycle.runDirectory(new File(args[4]));
-            String extras=PowerJobState.collectExtras(run,args[3],args[5]);
-            PowerJobState.snapshot(dir,args[2],extras);
-            return "WORKERS_READY";
-        }
         String outcome = read(new File(dir, "ready"), 32).trim();
-        if (!Arrays.asList("success", "failed", "partial", "cancelled").contains(outcome)) throw new IOException();
+        if (!Arrays.asList("success", "failed", "partial").contains(outcome)) throw new IOException();
         if ("offer".equals(command)) {
             Reply reply = request(base + "/api/v1/capabilities", null, null);
             if (reply.status != 200 || !capable(reply.body)) throw new IOException();

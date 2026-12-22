@@ -35,24 +35,34 @@ import top.yukonga.miuix.kmp.icon.extended.Stopwatch
 import top.yukonga.miuix.kmp.icon.extended.Timer
 import top.yukonga.miuix.kmp.icon.extended.Store
 import androidx.compose.material.icons.filled.Android
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.BatteryAlert
 import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.BlurLinear
 import androidx.compose.material.icons.filled.BlurOn
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.BrightnessAuto
+import androidx.compose.material.icons.filled.Brush
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.ColorLens
 import androidx.compose.material.icons.filled.Contrast
+import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.DashboardCustomize
+import androidx.compose.material.icons.filled.DataUsage
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
+import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.FormatSize
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.InstallMobile
 import androidx.compose.material.icons.filled.Inventory2
@@ -60,9 +70,19 @@ import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.automirrored.filled.ManageSearch
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.PauseCircle
+import androidx.compose.material.icons.filled.PermMedia
+import androidx.compose.material.icons.filled.PictureInPictureAlt
+import androidx.compose.material.icons.automirrored.filled.Rule
+import androidx.compose.material.icons.filled.Sensors
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.SwitchAccount
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Opacity
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Person
@@ -118,6 +138,7 @@ internal val nativeSettingIconLabels=mapOf(
     "顯示通知" to "notification_enable",
     "語言" to "Shell_LANG",
     "亮屏偽裝" to "setDisplayPowerMode",
+    "息屏控制方式" to "display_control_mode",
     "腳本自更新" to "update",
     "自動更新" to "update",
     "更新節點" to "cdn",
@@ -160,7 +181,7 @@ internal val nativeSettingIconLabels=mapOf(
     "恢復簡訊紀錄" to "restore_messages",
     "恢復通話記錄" to "restore_calllogs",
     "允許安裝舊版應用" to "restore_allow_low_target_sdk",
-    "SMB／WebDAV 自動發現地址" to "remote_address_mode",
+    "自動追蹤伺服器地址" to "remote_address_mode",
     "備份設定" to "backup-settings",
     "恢復設定" to "restore-settings",
     "壁紙" to "wallpaper",
@@ -199,20 +220,24 @@ private fun materialSettingIcon(key:String):ImageVector?=when(key){
     "selection-camera" -> Icons.Filled.CameraAlt
     "selection-image" -> Icons.Filled.Image
     "backup_wifi" -> Icons.Filled.Wifi
-    "credits" -> Icons.Filled.Person
-    "licenses" -> Icons.Filled.Description
+    "credits" -> Icons.Filled.Favorite
+    "licenses" -> Icons.Filled.VerifiedUser
     "source" -> Icons.Filled.Code
-    "community" -> Icons.Filled.Sms
+    "community" -> Icons.Filled.Groups
     "log-source" -> Icons.Filled.Layers
     "log-session","schedule" -> Icons.Filled.Schedule
     "log-level" -> Icons.Filled.Tune
     "log-export" -> Icons.Filled.CloudUpload
     "daemon" -> Icons.Filled.Memory
     "system" -> Icons.Filled.Android
-    "Backup_Mode","backup_location","backup-settings" -> Icons.Filled.Backup
+    "Backup_Mode" -> Icons.Filled.Inventory2
+    "backup_location" -> Icons.Filled.Storage
+    "backup-settings" -> Icons.Filled.Backup
     "low_battery_mode" -> Icons.Filled.BatteryAlert
-    "blacklist","blacklist_mode" -> Icons.Filled.Block
-    "glass-blur","glass-blur-strength" -> Icons.Filled.BlurOn
+    "blacklist" -> Icons.Filled.Block
+    "blacklist_mode" -> Icons.AutoMirrored.Filled.Rule
+    "glass-blur" -> Icons.Filled.BlurOn
+    "glass-blur-strength" -> Icons.Filled.BlurLinear
     "glass-adaptive" -> Icons.Filled.BrightnessAuto
     "backup_calllogs","restore_calllogs" -> Icons.Filled.Call
     "whitelist" -> Icons.Filled.Checklist
@@ -224,26 +249,44 @@ private fun materialSettingIcon(key:String):ImageVector?=when(key){
     "logs" -> Icons.Filled.Description
     "cdn","download-restore" -> Icons.Filled.Download
     "Backup_suffix" -> Icons.Filled.DriveFileRenameOutline
-    "Output_path","Custom_path","backup_media","media_recovery" -> Icons.Filled.Folder
-    "Compression_method","Zstd_threads","Zstd_level","Zstd_small_max_bytes","Zstd_small_threads","Zstd_size_hint" -> Icons.Filled.FolderZip
+    "Output_path" -> Icons.Filled.Folder
+    "Custom_path" -> Icons.Filled.CreateNewFolder
+    "backup_media","media_recovery" -> Icons.Filled.PermMedia
+    "Compression_method" -> Icons.Filled.FolderZip
+    "Zstd_level" -> Icons.Filled.Speed
+    "Zstd_threads" -> Icons.Filled.Memory
+    "Zstd_small_threads" -> Icons.Filled.DeveloperBoard
+    "Zstd_small_max_bytes" -> Icons.Filled.DataUsage
+    "Zstd_size_hint" -> Icons.Filled.AutoAwesome
     "scale" -> Icons.Filled.FormatSize
     "about" -> Icons.Filled.Info
     "restore_allow_low_target_sdk" -> Icons.Filled.InstallMobile
-    "local_parallel_apps","Background_apps_ignore","glass-content" -> Icons.Filled.Layers
+    "local_parallel_apps","schedule-charge" -> Icons.Filled.Bolt
+    "Background_apps_ignore","schedule-defer" -> Icons.Filled.PauseCircle
+    "glass-content" -> Icons.Filled.Layers
     "glass-light" -> Icons.Filled.LightMode
     "smb_url","webdav_url" -> Icons.Filled.Link
     "list_location" -> Icons.AutoMirrored.Filled.List
     "smb_remote_pass","webdav_remote_pass" -> Icons.Filled.Lock
-    "remote_address_mode","discovery" -> Icons.AutoMirrored.Filled.ManageSearch
+    "remote_address_mode" -> Icons.Filled.LocationOn
+    "discovery" -> Icons.Filled.Sensors
     "notification_enable" -> Icons.Filled.Notifications
-    "glass-transparency" -> Icons.Filled.Opacity
-    "rgb_a","rgb_b","rgb_c","monet" -> Icons.Filled.Palette
-    "material-palette" -> Icons.Filled.Style
-    "user","smb_remote_user","webdav_remote_user" -> Icons.Filled.Person
+    "live-updates","schedule-live" -> Icons.Filled.NotificationsActive
+    "task-overlay" -> Icons.Filled.PictureInPictureAlt
+    "glass-transparency","monitor-transparency" -> Icons.Filled.Opacity
+    "rgb_a" -> Icons.Filled.Palette
+    "rgb_b" -> Icons.Filled.ColorLens
+    "rgb_c" -> Icons.Filled.Brush
+    "monet" -> Icons.Filled.AutoAwesome
+    "material-palette" -> Icons.Filled.Palette
+    "user" -> Icons.Filled.SwitchAccount
+    "smb_remote_user","webdav_remote_user" -> Icons.Filled.Person
     "pc_auto_shutdown" -> Icons.Filled.PowerSettingsNew
-    "recovery_mode","restore-settings","reset" -> Icons.Filled.Restore
+    "recovery_mode","restore-settings","reset","schedule-catchup" -> Icons.Filled.Restore
     "remote_keep_local" -> Icons.Filled.Save
     "setDisplayPowerMode" -> Icons.Filled.ScreenLockPortrait
+    "display_control_mode" -> Icons.Filled.Bedtime
+    "onboarding" -> Icons.Filled.Explore
     "backup_messages","restore_messages" -> Icons.Filled.Sms
     "mount_point" -> Icons.Filled.Storage
     "style" -> Icons.Filled.Style
@@ -261,7 +304,7 @@ private fun materialSettingIcon(key:String):ImageVector?=when(key){
     "android" -> Icons.Filled.Android
     "backup" -> Icons.Filled.Backup
     "restore" -> Icons.Filled.Restore
-    "tools" -> Icons.Filled.Tune
+    "tools" -> Icons.Filled.Build
     "action-app" -> Icons.Filled.Apps
     "action-media" -> Icons.Filled.Image
     "action-comms" -> Icons.Filled.Sms
@@ -287,10 +330,10 @@ private fun miuixSettingIcon(key:String):ImageVector?=when(key){
     "selection-camera" -> supplementalMiuixIcon("Camera")
     "selection-image" -> supplementalMiuixIcon("Image")
     "backup_wifi" -> supplementalMiuixIcon("Wifi")
-    "credits" -> MiuixIcons.Contacts
-    "licenses" -> MiuixIcons.Notes
+    "credits" -> supplementalMiuixIcon("Heart")
+    "licenses" -> supplementalMiuixIcon("ShieldCheck")
     "source" -> MiuixIcons.File
-    "community" -> MiuixIcons.Messages
+    "community" -> supplementalMiuixIcon("Groups")
     "log-source" -> MiuixIcons.Layers
     "log-session" -> supplementalMiuixIcon("Restore")
     "log-level" -> supplementalMiuixIcon("Tune")
@@ -301,29 +344,33 @@ private fun miuixSettingIcon(key:String):ImageVector?=when(key){
     "notification_enable" -> supplementalMiuixIcon("Notifications")
     "Shell_LANG" -> MiuixIcons.Translate
     "setDisplayPowerMode" -> supplementalMiuixIcon("ScreenLockPortrait")
+    "display_control_mode" -> supplementalMiuixIcon("Bedtime")
+    "onboarding" -> supplementalMiuixIcon("Compass")
     "update" -> MiuixIcons.Update
     "cdn","download-restore" -> MiuixIcons.Download
-    "user" -> MiuixIcons.Contacts
-    "rgb_a" -> MiuixIcons.Theme
-    "rgb_b" -> MiuixIcons.Theme
-    "rgb_c" -> MiuixIcons.Theme
+    "user" -> supplementalMiuixIcon("SwitchAccount")
+    "rgb_a" -> supplementalMiuixIcon("Palette")
+    "rgb_b" -> supplementalMiuixIcon("ColorLens")
+    "rgb_c" -> supplementalMiuixIcon("Brush")
     "Output_path" -> MiuixIcons.Folder
     "list_location" -> MiuixIcons.ListView
     "mount_point" -> supplementalMiuixIcon("Storage")
-    "Custom_path" -> MiuixIcons.Folder
+    "Custom_path" -> supplementalMiuixIcon("FolderPlus")
     "blacklist" -> MiuixIcons.Blocklist
     "whitelist" -> supplementalMiuixIcon("Checklist")
     "system" -> supplementalMiuixIcon("Android")
     "Backup_suffix" -> MiuixIcons.Rename
     "Compression_method" -> supplementalMiuixIcon("FolderZip")
-    "Zstd_threads" -> supplementalMiuixIcon("FolderZip")
-    "Zstd_level" -> supplementalMiuixIcon("FolderZip")
-    "Zstd_small_max_bytes" -> supplementalMiuixIcon("FolderZip")
-    "local_parallel_apps","Backup_Mode","backup_location" -> MiuixIcons.Backup
-    "backup_media" -> MiuixIcons.Folder
+    "Zstd_threads" -> supplementalMiuixIcon("Memory")
+    "Zstd_level" -> supplementalMiuixIcon("Speed")
+    "Zstd_small_max_bytes" -> supplementalMiuixIcon("DataUsage")
+    "Backup_Mode" -> supplementalMiuixIcon("Inventory2")
+    "backup_location" -> supplementalMiuixIcon("Storage")
+    "local_parallel_apps","schedule-charge" -> supplementalMiuixIcon("Bolt")
+    "backup_media" -> supplementalMiuixIcon("FolderOpen")
     "backup_calllogs" -> MiuixIcons.Phone
     "backup_messages" -> MiuixIcons.Messages
-    "Background_apps_ignore" -> MiuixIcons.Layers
+    "Background_apps_ignore","schedule-defer" -> supplementalMiuixIcon("PauseCircle")
     "remote_type" -> MiuixIcons.CloudFill
     "smb_url" -> MiuixIcons.Link
     "smb_remote_user" -> MiuixIcons.Contacts
@@ -334,37 +381,39 @@ private fun miuixSettingIcon(key:String):ImageVector?=when(key){
     "remote_stream" -> supplementalMiuixIcon("SyncAlt")
     "remote_keep_local" -> supplementalMiuixIcon("Save")
     "remote_upload_per_app" -> MiuixIcons.UploadCloud
-    "recovery_mode" -> supplementalMiuixIcon("Restore")
-    "blacklist_mode" -> MiuixIcons.Blocklist
-    "Zstd_small_threads" -> supplementalMiuixIcon("FolderZip")
-    "Zstd_size_hint" -> supplementalMiuixIcon("FolderZip")
-    "media_recovery" -> MiuixIcons.Folder
+    "recovery_mode","schedule-catchup" -> supplementalMiuixIcon("Restore")
+    "blacklist_mode" -> supplementalMiuixIcon("Rule")
+    "Zstd_small_threads" -> supplementalMiuixIcon("DeveloperBoard")
+    "Zstd_size_hint" -> supplementalMiuixIcon("Sparkle")
+    "media_recovery" -> supplementalMiuixIcon("FolderOpen")
     "restore_messages" -> MiuixIcons.Messages
     "restore_calllogs" -> MiuixIcons.Phone
     "restore_allow_low_target_sdk" -> supplementalMiuixIcon("InstallMobile")
-    "remote_address_mode" -> MiuixIcons.SearchDevice
+    "remote_address_mode" -> supplementalMiuixIcon("LocationPin")
     "backup-settings" -> MiuixIcons.Backup
     "restore-settings" -> supplementalMiuixIcon("Restore")
     "wallpaper" -> MiuixIcons.Background
     "style" -> MiuixIcons.Theme
     "language" -> MiuixIcons.Translate
-    "appearance" -> MiuixIcons.Theme
+    "appearance" -> supplementalMiuixIcon("Contrast")
     "material-palette" -> supplementalMiuixIcon("Palette")
     "material-spec" -> supplementalMiuixIcon("ColorLens")
     "scale" -> supplementalMiuixIcon("FormatSize")
     "font-adaptive" -> supplementalMiuixIcon("TextFields")
     "glass-blur" -> supplementalMiuixIcon("BlurOn")
-    "monet" -> MiuixIcons.Theme
+    "monet" -> supplementalMiuixIcon("Sparkle")
     "glass-adaptive" -> supplementalMiuixIcon("BrightnessAuto")
     "glass-content" -> MiuixIcons.Layers
-    "glass-blur-strength" -> supplementalMiuixIcon("BlurOn")
+    "glass-blur-strength" -> supplementalMiuixIcon("BlurLinear")
     "glass-light" -> supplementalMiuixIcon("LightMode")
-    "glass-transparency" -> supplementalMiuixIcon("Opacity")
+    "glass-transparency","monitor-transparency" -> supplementalMiuixIcon("Opacity")
+    "task-overlay" -> supplementalMiuixIcon("FloatingPill")
+    "live-updates","schedule-live" -> supplementalMiuixIcon("LivePulse")
     "glass-refraction" -> supplementalMiuixIcon("Tune")
     "reset" -> MiuixIcons.Reset
     "about" -> MiuixIcons.Info
     "logs" -> MiuixIcons.Notes
-    "discovery" -> MiuixIcons.SearchDevice
+    "discovery" -> supplementalMiuixIcon("Radar")
     "preset" -> MiuixIcons.GridView
     "brand" -> MiuixIcons.Store
     "model" -> supplementalMiuixIcon("Smartphone")
@@ -386,7 +435,7 @@ private fun miuixSettingIcon(key:String):ImageVector?=when(key){
     "support" -> MiuixIcons.Help
     "backup" -> MiuixIcons.Backup
     "restore" -> supplementalMiuixIcon("Restore")
-    "tools" -> supplementalMiuixIcon("Tune")
+    "tools" -> supplementalMiuixIcon("Wrench")
     "action-app" -> MiuixIcons.GridView
     "action-media" -> supplementalMiuixIcon("Image")
     "action-comms" -> MiuixIcons.Messages
@@ -432,6 +481,27 @@ private fun supplementalMiuixIcon(name:String):ImageVector = supplementalIcons.g
         "Camera" -> "M3 7 H7 L9 4 H15 L17 7 H21 V20 H3 Z M12 9 A4 4 0 1 0 12 17 A4 4 0 1 0 12 9"
         "Image" -> "M3 3 H21 V21 H3 Z M3 17 L9 11 L14 16 L17 13 L21 17 M16 7 H16.01"
         "Wifi" -> "M2 8 Q12 0 22 8 M5 12 Q12 6 19 12 M8 16 Q12 12 16 16 M12 20 H12.01"
+        "LocationPin" -> "M12 21 C12 21 18 14.5 18 9.5 A6 6 0 1 0 6 9.5 C6 14.5 12 21 12 21 Z M12 7.5 A2 2 0 1 0 12 11.5 A2 2 0 1 0 12 7.5"
+        "FolderOpen" -> "M3 7 Q3 5 5 5 H10 L12 8 H19 Q21 8 21 10 V11 H6 L3 19 Z M3 19 H18 L21 11 H6 Z"
+        "FolderPlus" -> "M3 6 Q3 4 5 4 H10 L12 7 H19 Q21 7 21 9 V19 Q21 21 19 21 H5 Q3 21 3 19 Z M12 11 V17 M9 14 H15"
+        "Wrench" -> "M14.5 6.5 A4.5 4.5 0 0 1 20 11.5 L17 8.5 L15 10.5 L18 13.5 A4.5 4.5 0 0 1 11.5 13 L5.5 19 A1.8 1.8 0 0 1 3 16.5 L9 10.5 A4.5 4.5 0 0 1 14.5 6.5 Z"
+        "Compass" -> "M12 2 A10 10 0 1 0 12 22 A10 10 0 1 0 12 2 Z M15.5 8.5 L13.5 13.5 L8.5 15.5 L10.5 10.5 Z"
+        "Contrast" -> "M12 2 A10 10 0 1 0 12 22 A10 10 0 1 0 12 2 M12 2 V22 M12 6 A6 6 0 0 1 12 18"
+        "Speed" -> "M4 17 A9 9 0 1 1 20 17 M12 14 L16 9 M12 14 A1.5 1.5 0 1 0 12 17 A1.5 1.5 0 1 0 12 14"
+        "DataUsage" -> "M12 3 A9 9 0 1 1 3 12 M12 3 A9 9 0 0 1 20 8"
+        "Sparkle" -> "M12 2 L14.2 8.8 L21 11 L14.2 13.2 L12 20 L9.8 13.2 L3 11 L9.8 8.8 Z M19 3 L19.8 5.2 L22 6 L19.8 6.8 L19 9 L18.2 6.8 L16 6 L18.2 5.2 Z"
+        "Rule" -> "M3 7 H13 M3 12 H11 M3 17 H13 M16 6 L18 8 L22 4 M16 15 L21 20 M21 15 L16 20"
+        "PauseCircle" -> "M12 2 A10 10 0 1 0 12 22 A10 10 0 1 0 12 2 M9.5 8.5 V15.5 M14.5 8.5 V15.5"
+        "Heart" -> "M12 20 C12 20 4 14.8 4 9.2 A4.5 4.5 0 0 1 12 6.5 A4.5 4.5 0 0 1 20 9.2 C20 14.8 12 20 12 20 Z"
+        "Groups" -> "M9 6 A3 3 0 1 0 9 12 A3 3 0 1 0 9 6 M3 19 C3 16 6 14.5 9 14.5 C12 14.5 15 16 15 19 M16 7 A2.5 2.5 0 1 0 16 12 M16.5 14.5 C19 14.5 21 16 21 18.5"
+        "ShieldCheck" -> "M12 2 L20 5.5 V11.5 C20 16.5 16.5 20 12 22 C7.5 20 4 16.5 4 11.5 V5.5 Z M8.5 12 L11 14.5 L15.5 9.5"
+        "Bolt" -> "M13 2 L4 14 H11 L10 22 L20 10 H13 Z"
+        "SwitchAccount" -> "M12 5 A3.5 3.5 0 1 0 12 12 A3.5 3.5 0 1 0 12 5 M6 19 C6 16.2 8.7 14.5 12 14.5 C15.3 14.5 18 16.2 18 19 M3 12 H5 M19 12 H21 M4 5 V19 H20 V5 Z"
+        "Radar" -> "M5 12 C5 15.8 8.2 19 12 19 L14 17 L7 10 Z M10.5 13.5 L14 10 M13 5 A7 7 0 0 1 19 11 M13 8.5 A3.5 3.5 0 0 1 15.5 11 M4 21 H14 M9 19 V21"
+        "Brush" -> "M18.5 3.5 L20.5 5.5 L11.5 14.5 L9.5 12.5 Z M9.5 12.5 C7 13 5 15 5 17.5 C5 18.8 4 19.5 3 20 C5.5 21 9 20.5 10.8 18.2 C11.8 17 12 15.5 11.5 14.5"
+        "BlurLinear" -> "M4 6 H4.01 M8 6 H8.01 M12 6 H12.01 M4 12 H4.01 M8 12 H8.01 M12 12 H12.01 M4 18 H4.01 M8 18 H8.01 M12 18 H12.01 M16 5 V19 M20 5 V19"
+        "FloatingPill" -> "M3 5 H21 V19 H3 Z M11 11 H18 Q19.5 11 19.5 12.5 V15.5 Q19.5 17 18 17 H11 Q9.5 17 9.5 15.5 V12.5 Q9.5 11 11 11 Z"
+        "LivePulse" -> "M3 12 H7 L10 5 L14 19 L17 12 H21"
         else->error("Unknown supplemental icon: $name")
     }
     ImageVector.Builder("SpeedBackup.Miuix.$name",24.dp,24.dp,24f,24f).apply{
@@ -443,22 +513,22 @@ private fun supplementalMiuixIcon(name:String):ImageVector = supplementalIcons.g
     val category=when(key){
         "backup","Backup_Mode","backup_location","backup-settings","action-app",
         "remote_type","smb_url","webdav_url","cdn","Shell_LANG","language","style","brand","model","manager",
-        "list_location","storage","log-export","user","smb_remote_user","webdav_remote_user","credits","author","support","about","unknown" -> 0
+        "list_location","storage","log-export","user","smb_remote_user","webdav_remote_user","author","support","about","onboarding","schedule-catchup","unknown" -> 0
         "restore","recovery_mode","restore-settings","restore_allow_low_target_sdk","download-restore","update",
-        "android","system","daemon","action-comms","action-check",
-        "backup_messages","restore_messages","backup_calllogs","restore_calllogs","community",
+        "android","system","daemon","action-comms","action-check","schedule-charge",
+        "backup_messages","restore_messages","backup_calllogs","restore_calllogs","community","live-updates",
         "whitelist","smb_remote_pass","webdav_remote_pass","remote_keep_local" -> 1
         "tools","Output_path","Custom_path","backup_media","media_recovery","selection-camera","selection-image",
         "action-media","action-zip","storage-namespace","mount_point",
         "Compression_method","Zstd_threads","Zstd_level","Zstd_small_max_bytes","Zstd_small_threads","Zstd_size_hint",
-        "Backup_suffix","busybox-path","script-path","runtime","uptime","low_battery_mode","notification_enable" -> 2
+        "Backup_suffix","busybox-path","script-path","runtime","uptime","low_battery_mode","notification_enable","local_parallel_apps" -> 2
         "processor","kernel","theme","appearance","wallpaper","monet","material-palette","material-spec",
         "preset","rgb_a","rgb_b","rgb_c","glass-blur","glass-blur-strength","glass-adaptive",
-        "remote_upload_per_app","selinux","reset","scale","font-adaptive","busybox-version","source","licenses" -> 3
-        "memory","glass-transparency","glass-refraction","glass-light","glass-content","monitor-transparency",
+        "remote_upload_per_app","selinux","reset","scale","font-adaptive","busybox-version","source","licenses","schedule-defer" -> 3
+        "memory","glass-transparency","glass-refraction","glass-light","glass-content","monitor-transparency","task-overlay",
         "action-wifi","backup_wifi","discovery","remote_stream","script-version",
-        "setDisplayPowerMode","Background_apps_ignore","sleep","log-source","log-session","log-level","schedule" -> 4
-        "pc_auto_shutdown","blacklist","blacklist_mode","logs" -> 5
+        "setDisplayPowerMode","display_control_mode","Background_apps_ignore","sleep","log-source","log-session","log-level","schedule","schedule-live" -> 4
+        "pc_auto_shutdown","blacklist","blacklist_mode","logs","credits" -> 5
         else -> 0
     }
     if(material){
@@ -492,18 +562,6 @@ private fun supplementalMiuixIcon(name:String):ImageVector = supplementalIcons.g
 @Composable internal fun NativeSettingIcon(tint:Color?=null,enabled:Boolean=true,badgeSize:Dp=36.dp,iconSize:Dp=20.dp){
     val material=LocalNativeMaterial.current
     val key=LocalNativeSettingIcon.current
-    if (key == "smb_url" || key == "webdav_url") {
-        // Full-color protocol VectorDrawables preserve their native gradients and only honor alpha.
-        val alpha=if(enabled)1f else .4f
-        val effectiveAlpha=(if(tint!=null&&tint!=Color.Unspecified&&tint.alpha<.99f)tint.alpha else 1f)*alpha
-        val resId=if(key=="smb_url") R.drawable.ic_protocol_smb else R.drawable.ic_protocol_webdav
-        androidx.compose.foundation.Image(
-            painter=androidx.compose.ui.res.painterResource(resId),
-            contentDescription=null,
-            modifier=Modifier.size(badgeSize).graphicsLayer{ this.alpha = effectiveAlpha }
-        )
-        return
-    }
     if (key.startsWith("package:")) {
         val identity=key.removePrefix("package:")
         val user=identity.substringBefore(':').toIntOrNull() ?: -1

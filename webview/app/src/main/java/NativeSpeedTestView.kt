@@ -90,6 +90,7 @@ internal fun NativeSpeedTestView(
     val bytesTotal = st.optLong("bytesTotal", 0L)
     val elapsedMs = st.optLong("elapsedMs", 0L)
     val grade = st.optString("grade", "")
+    val sourceGrade = st.optString("sourceGrade", grade)
     val hasUp = !st.isNull("upMiBs")
     val hasDown = !st.isNull("downMiBs")
     val upMiBs = st.optDouble("upMiBs", 0.0)
@@ -111,10 +112,10 @@ internal fun NativeSpeedTestView(
         phase == "preparing" || phase == "cleaning" -> cyanColor
         phase == "error" -> roseColor
         phase == "done" -> when {
-            grade.contains("極") || grade.contains("极") || grade.contains("4.") || grade.contains("Сверх", true) || grade.contains("Макс", true) || grade.contains("Отлич", true) -> greenColor
-            grade.contains("高") || grade.contains("3.") || grade.contains("優") || grade.contains("优") || grade.contains("Высок", true) -> blueColor
-            grade.contains("良好") || grade.contains("2.") || grade.contains("Хорош", true) -> cyanColor
-            grade.contains("普通") || grade.contains("一般") || grade.contains("Средн", true) -> amberColor
+            sourceGrade=="Ultra-fast" || sourceGrade.contains("極") || sourceGrade.contains("极") || sourceGrade.contains("4.") -> greenColor
+            sourceGrade=="High speed" || sourceGrade.contains("高") || sourceGrade.contains("3.") || sourceGrade.contains("優") || sourceGrade.contains("优") -> blueColor
+            sourceGrade=="Good" || sourceGrade.contains("良好") || sourceGrade.contains("2.") -> cyanColor
+            sourceGrade=="Normal" || sourceGrade.contains("普通") || sourceGrade.contains("一般") -> amberColor
             else -> roseColor
         }
         targetReady -> accent
@@ -309,7 +310,7 @@ internal fun NativeSpeedTestView(
                                             modifier = Modifier.weight(0.65f),
                                             bg = innerTileBg,
                                             label = NativeLanguage.text(context, "已用時間"),
-                                            value = NativeLanguage.text(context, String.format(Locale.US, "%.1f 秒", elapsedMs / 1000.0)),
+                                            value = String.format(Locale.US, "%.1f 秒", elapsedMs / 1000.0),
                                             dotColor = cyanColor,
                                             titleStyle = ts(11, false, mutedInk),
                                             valueStyle = ts(13, true, controlInk).copy(fontFeatureSettings = "tnum")

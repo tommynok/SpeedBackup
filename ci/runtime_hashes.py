@@ -10,9 +10,20 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "ci/runtime-sha256.txt"
-REQUIRED_TOOLS = frozenset(("busybox", "classes.dex", "cmd", "dex_check.sh", "find",
-                            "keycheck", "smbclient", "speednative", "tar", "zstd"))
-GENERATED_TOOLS = {"classes.dex", "dex_check.sh", "speednative"}
+REQUIRED_TOOLS = frozenset(("classes.dex",
+                            "smbclient", "speednative", "tar", "zstd"))
+GENERATED_TOOLS = {"classes.dex", "speednative"}
+
+
+def verify_runtime_layout(root):
+    """Reject retired entry points without scanning Gradle or vendored sources."""
+    for script in root.glob("*"):
+        if script.name.lower().endswith(".sh"):
+            raise ValueError(f"Retired runtime script: {script.name}")
+    for tool in (root / "tools").rglob("*"):
+        name = tool.name.lower()
+        if name.endswith(".sh") or name in {"busybox", "cmd", "find", "jq", "keycheck"}:
+            raise ValueError(f"Retired runtime tool: {tool.relative_to(root)}")
 
 
 def parse_manifest(data):
@@ -45,6 +56,14 @@ def verify_files(directory, entries):
 
 def verify_apk(archive, entries):
     names = archive.namelist()
+    prefix = "assets/backend/tools/"
+    allowed = {"classes.dex.payload" if n == "classes.dex" else n for n in entries}
+    allowed.add("soc.json")
+    for name in names:
+        if name.startswith(prefix) and not name.endswith("/") and name[len(prefix):] not in allowed:
+            raise ValueError(f"Unexpected APK runtime tool: {name}")
+        if name.startswith("assets/backend/") and name.lower().endswith(".sh"):
+            raise ValueError(f"Retired APK runtime script: {name}")
     if any(name.rsplit("/", 1)[-1] == MANIFEST.name for name in names):
         raise ValueError("Build-time runtime SHA manifest found in APK")
     for name, digest in entries.items():
@@ -136,5 +155,5 @@ if __name__ == "__main__":
     artifacts = {name: Path(path) for name, path in args.artifact}
     if len(artifacts) != len(args.artifact):
         parser.error("Duplicate artifact")
-    directory = ROOT / "tools" if (ROOT / "tools/tools.sh").is_file() else ROOT
+    directory = ROOT / "tools" if (ROOT / "tools/soc.json").is_file() else ROOT
     synchronize(MANIFEST, directory, artifacts, check=args.mode == "check", verify_all=args.all)

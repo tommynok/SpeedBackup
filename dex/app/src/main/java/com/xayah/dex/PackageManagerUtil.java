@@ -11,11 +11,25 @@ final class PackageManagerUtil {
     }
 
     static PackageManagerWithLocale getPackageManager(Context context) {
-        Locale locale = AppLocale.parse(System.getenv("APP_LABEL_LOCALE"));
+        Locale locale = AppLocale.label();
         return new PackageManagerWithLocale(getPackageManager(context, locale), locale);
     }
 
-    private static PackageManager getPackageManager(Context context, Locale locale) {
+    // Android's process-wide PackageManager text cache is keyed by package
+    // and resource ID only. Read the localized resources of the captured PM.
+    static CharSequence label(PackageManager pm, android.content.pm.ApplicationInfo app) {
+        if (app.nonLocalizedLabel != null) return app.nonLocalizedLabel;
+        if (app.labelRes != 0) {
+            try {
+                return pm.getResourcesForApplication(app).getText(app.labelRes).toString().trim();
+            } catch (PackageManager.NameNotFoundException | RuntimeException ignored) {
+                // Preserve framework fallback for missing or inaccessible resources.
+            }
+        }
+        return app.loadLabel(pm);
+    }
+
+    static PackageManager getPackageManager(Context context, Locale locale) {
         if (locale == null) {
             return context.getPackageManager();
         }

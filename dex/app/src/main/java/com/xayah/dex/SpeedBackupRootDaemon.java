@@ -70,8 +70,6 @@ public final class SpeedBackupRootDaemon {
         System.out.println("  capability: dex.process_observer.watch.v1");
         System.out.println("  capability: dex.process_observer.guard.v2");
         System.out.println("  capability: dex.process_observer.pre_guard.v3");
-        System.out.println("  capability: dex.app_wake_block.v1");
-        System.out.println("  capability: dex.process_observer.integrated_wake_block.v1");
         System.out.println("  capability: dex.app_kill.context.v1");
         System.out.println("  capability: dex.process_observer.task_stack.v1");
         System.out.println("  capability: dex.process_observer.debounce.v1");
@@ -90,14 +88,12 @@ public final class SpeedBackupRootDaemon {
         System.out.println("  capability: dex.process_observer.cgroup_freeze_reuse_all_alive_pids.v1");
         System.out.println("  capability: dex.process_observer.cgroup_stale_token_prune.v1");
         System.out.println("  capability: dex.process_observer.high_risk_top_fast_freeze.v1");
-        System.out.println("  capability: dex.app_wake_block.persistent_state.v1");
         System.out.println("  capability: dex.app_wake_block.persistent_restore.v1");
         System.out.println("  capability: dex.app_wake_block.restore_verify.v1");
         System.out.println("  capability: dex.app_wake_block.persistent_cleanup.v1");
         System.out.println("  capability: dex.app_wake_block.state_delete_verify.v1");
         System.out.println("  capability: dex.app_wake_block.cleanup_force_zero_ttl.v1");
         System.out.println("  capability: dex.app_wake_block.cleanup_restore_failed_retain_state.v1");
-        System.out.println("  capability: dex.app_wake_block.snapshot_unsafe_refuse_apply.v1");
         System.out.println("  capability: dex.daemon.read_exactly.body_limit.v1");
         System.out.println("  capability: dex.daemon.token_seed_shared.v1");
         System.out.println("  capability: dex.notification.peer_credentials_uid.v1");
@@ -131,14 +127,12 @@ public final class SpeedBackupRootDaemon {
         System.out.println("  capability: dex.cgroup_freezer.primary_app_scope_package_freeze.v1");
         System.out.println("  capability: dex.cgroup_freezer.primary_app_scope_refresh.v1");
         System.out.println("  capability: dex.process_observer.primary_cgroup_refresh.v1");
-        System.out.println("  capability: dex.process_observer.wake_block_stop_defer_to_app_scope.v1");
         System.out.println("  capability: dex.cgroup_freezer.daemon_parent_control.v1");
         System.out.println("  capability: dex.cgroup_freezer.binder_freeze_optional.v1");
         System.out.println("  capability: dex.cgroup_freezer.native_scan_package_optional.v1");
         System.out.println("  capability: dex.cgroup_freezer.v1_fallback_optional.v1");
         System.out.println("  capability: dex.process_observer.smart_policy.v1");
         System.out.println("  capability: dex.app_wake_block.token_match_guard.v1");
-        System.out.println("  capability: dex.app_wake_block.token_epoch.v1");
         System.out.println("  capability: dex.process_observer.token_epoch.v1");
         System.out.println("  capability: dex.process_observer.stop_missing_restore.v1");
         System.out.println("  capability: dex.app_kill.verify.v1");
@@ -159,6 +153,7 @@ public final class SpeedBackupRootDaemon {
     private static void cmdDaemonUnix(String[] args) {
         if (args.length < 2) throw new IllegalArgumentException("daemonunix <socketPath> [idleTimeoutSec] [ownerPid]");
         String socketPath = args[1];
+        GuardEvents.rootSocket = socketPath;
         long idleTimeoutMs = 1800_000L;
         if (args.length >= 3) {
             try { idleTimeoutMs = Math.max(1L, Long.parseLong(args[2])) * 1000L; } catch (Throwable ignored) {}
@@ -177,12 +172,10 @@ public final class SpeedBackupRootDaemon {
                 "SPEEDBACKUP_ROOT_DAEMON_READY_UNIX " + socketPath,
                 true,
                 SpeedBackupRootDaemon::handleClient, () -> {
-                    if("1".equals(System.getenv("SPEEDBACKUP_NATIVE_PREWARM_ENABLED"))) {
-                        String result = CgroupFreezeUtil.ensureNativeDaemonForBatch("root-daemon-ready");
-                        if (OperationResult.exitCode(result, "cgroup-daemon-ensure") == 0)
-                            DiagnosticLog.write("root_daemon_diagnostic.log", result);
-                        else System.err.println("[ERROR] " + result);
-                    }
+                    Thread updateWatch = new Thread(AppListReturn::watchHostUpdates, "host-watch");
+                    updateWatch.setDaemon(true);
+                    updateWatch.start();
+                    SsaidUtil.resumeWatches();
                 });
     }
 
@@ -195,6 +188,99 @@ public final class SpeedBackupRootDaemon {
         }
     }
 
+    // Limit a stalled server to one stats request. Never log its credentials.
+    private static final java.util.concurrent.atomic.AtomicBoolean statsBusy =
+            new java.util.concurrent.atomic.AtomicBoolean();
+
+    // The schedule preflight and the new health monitor can overlap.
+    // Share only an identical in-flight read; never cache credentials/results.
+    private static final Object probeLock = new Object();
+    private static String probeInput;
+    private static java.util.concurrent.FutureTask<String> currentProbe;
+    private static boolean probeJoined;
+
+    private static String probeWebDav(String value) throws Exception {
+        final java.util.concurrent.FutureTask<String> task;
+        final boolean leader;
+        synchronized (probeLock) {
+            leader = currentProbe == null || currentProbe.isDone();
+            if (leader) {
+                currentProbe = new java.util.concurrent.FutureTask<>(
+                        () -> WebDavUtil.discoveryCheckSnapshot(value));
+                probeInput = value;
+                probeJoined = false;
+            } else {
+                if (probeJoined || !value.equals(probeInput)) {
+                    throw new IOException("busy");
+                }
+                probeJoined = true;
+            }
+            task = currentProbe;
+        }
+        if (!leader) {
+            android.util.Log.i("SpeedBackupProbe", "WEBDAV_PROBE_JOIN");
+            return task.get(5, java.util.concurrent.TimeUnit.SECONDS);
+        }
+        try {
+            task.run();
+            return task.get();
+        } finally {
+            synchronized (probeLock) {
+                if (currentProbe == task) {
+                    currentProbe = null;
+                    probeInput = null;
+                }
+            }
+        }
+    }
+    private static final java.util.concurrent.atomic.AtomicBoolean wifiBusy =
+            new java.util.concurrent.atomic.AtomicBoolean();
+
+    private static void snapshot(String op, InputStream in, OutputStream out) throws IOException {
+        String reply;
+        try {
+            int size = Integer.parseInt(DaemonBootstrap.readUtf8Line(in));
+            if (size < 0 || size > 16384) throw new IOException("snapshot length");
+            String value = new String(DaemonBootstrap.readExactly(in, size), java.nio.charset.StandardCharsets.UTF_8);
+            switch (op) {
+                case "apk-min-sdk": reply = Integer.toString(ApkMinimumSdk.read(value)); break;
+                case "apk-identity": reply = HiddenApiUtil.archiveIdentity(value); break;
+                case "ui-theme": reply = AppListTheme.snapshot(); break;
+                case "device-users": reply = AppInventoryUtil.listUsersJson(); break;
+                case "webdav-probe":
+                    reply = probeWebDav(value);
+                    break;
+                case "wifi-save":
+                case "wifi-restore":
+                    if (!wifiBusy.compareAndSet(false, true)) {
+                        DaemonBootstrap.writeResult(out, 1, "FAIL", "WIFI_BUSY\n");
+                        return;
+                    }
+                    try {
+                        reply = "wifi-save".equals(op) ? NetworkUtil.saveValidatedNetworksSnapshot(value)
+                                : NetworkUtil.restoreNetworksSnapshot(value);
+                    } finally { wifiBusy.set(false); }
+                    break;
+                case "telephony-probe": reply = TelephonyUtil.probeSnapshot(value); break;
+                case "webdav-stats":
+                    if (!statsBusy.compareAndSet(false, true)) throw new IOException("busy");
+                    try { reply = WebDavUtil.statsSnapshot(value); }
+                    finally { statsBusy.set(false); }
+                    break;
+                default: throw new IOException("snapshot");
+            }
+        } catch (NetworkUtil.InvalidRestoreInput invalid) {
+            DaemonBootstrap.writeResult(out, 1, "FAIL", "WIFI_INPUT\n");
+            return;
+        } catch (Exception | LinkageError failure) {
+            String code = "wifi-restore".equals(op) && failure instanceof LinkageError
+                    ? "WIFI_API\n" : "SNAPSHOT_UNAVAILABLE\n";
+            DaemonBootstrap.writeResult(out, 1, "FAIL", code);
+            return;
+        }
+        DaemonBootstrap.writeResult(out, 0, "OK", reply);
+    }
+
     private static void handleClient(LocalSocket client) throws Exception {
         try (LocalSocket c = client) {
             if (peerUid(c, -1) != 0) throw new SecurityException("root peer required");
@@ -205,13 +291,54 @@ public final class SpeedBackupRootDaemon {
             in.unread(first);
             OutputStream out = c.getOutputStream();
             String namespace = DaemonBootstrap.readUtf8Line(in).trim();
+            if ("live-stream-v1".equals(namespace)) {
+                RootLiveUpdates.stream(in, out);
+                return;
+            }
+            if ("set-locale".equals(namespace)) {
+                boolean valid = AppLocale.update(DaemonBootstrap.readUtf8Line(in), DaemonBootstrap.readUtf8Line(in));
+                DaemonBootstrap.writeResult(out, valid ? 0 : 2, valid ? "OK" : "BAD_REQUEST", valid ? "OK\n" : "");
+                return;
+            }
             if ("ping".equals(namespace)) {
                 DaemonBootstrap.writeResult(out, 0, "OK", "PONG\n");
+                return;
+            }
+            if ("apk-min-sdk".equals(namespace) || "apk-identity".equals(namespace)
+                    || "ui-theme".equals(namespace) || "webdav-stats".equals(namespace)
+                    || "device-users".equals(namespace) || "webdav-probe".equals(namespace)
+                    || "wifi-save".equals(namespace) || "wifi-restore".equals(namespace)
+                    || "telephony-probe".equals(namespace)) {
+                snapshot(namespace, in, out);
                 return;
             }
             if ("ui-socket-metadata".equals(namespace)) {
                 try {DaemonBootstrap.writeResult(out,0,"OK",AppListReturn.socketMetadata()+"\n");}
                 catch(Exception failure){DaemonBootstrap.writeResult(out,1,"FAIL","UI_METADATA_UNAVAILABLE\n");}
+                return;
+            }
+            if ("guard-facts-stream-v1".equals(namespace)) {
+                HiddenApiBypassBridge.installExemptionsOnce();
+                GuardEvents.stream(c, in, out);
+                return;
+            }
+            if ("guard-facts".equals(namespace)) {
+                c.setSoTimeout(12000);
+                DaemonBootstrap.RequestHeader header = DaemonBootstrap.readRequestHeader(in);
+                if (!header.valid(HOT_PROTOCOL_VERSION) || header.bodyLength <= 0 || header.bodyLength > 131072
+                        || !"facts".equals(header.command)) {
+                    DaemonBootstrap.writeResult(out, 2, "BAD_REQUEST", "INVALID_FACT_REQUEST\n");
+                    return;
+                }
+                String[] args = new String(header.readBody(in), java.nio.charset.StandardCharsets.UTF_8).split("\n");
+                HiddenApiBypassBridge.installExemptionsOnce();
+                String answer;
+                try { answer = GuardEvents.facts(args, null); }
+                catch (Exception | LinkageError e) {
+                    writeHotResult(out,"facts",74,"FAIL","GUARD_FACT_UNAVAILABLE\n");
+                    return;
+                }
+                writeHotResult(out,"facts",0,"OK",answer);
                 return;
             }
             if ("hiddenapi".equals(namespace)) {
