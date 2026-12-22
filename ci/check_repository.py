@@ -279,7 +279,7 @@ def package():
             and dex_info.get('sha256') == sha256(dex.read_bytes()), 'Stale Dex build output')
     config = json.loads((ROOT / 'ci/toolchain.json').read_text(encoding='utf-8'))
     require(native_info['ndk'] == config['ndk'] and native_info['api'] == config['android_api'], 'Unexpected NDK/API build metadata')
-    check_versions(source_only=source_only)
+    check_versions()
     apk = ROOT / 'webview/embedded/speedbackup-webview.apk'
     expected = {'tools/' + n for n in REQUIRED_TOOLS | {'soc.json'}}
     expected.update({'backup_settings.json'})
