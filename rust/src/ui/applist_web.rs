@@ -286,6 +286,7 @@ fn native_terminal_language_uses_opencc_phrases() {
             TerminalLang::ZhHans => assert_eq!(render_terminal("資料夾", lang), "文件夹"),
             TerminalLang::ZhHant => assert_eq!(render_terminal("資料夾", lang), "資料夾"),
             TerminalLang::En => assert!(!render_terminal("資料夾", lang).is_empty()),
+            TerminalLang::Ru => assert!(!render_terminal("資料夾", lang).is_empty()),
         }
     }
 }
