@@ -133,7 +133,7 @@ internal class NativePickerController(private val session:NativeSession,private 
             val label=session.catalog.text(successMsg,locale)
             notice=when {
                 arg.isEmpty()->label
-                locale=="en"->"$label: $arg"
+                locale=="en"||locale=="ru"->"$label: $arg"
                 else->"$label：$arg"
             }
             load(path)

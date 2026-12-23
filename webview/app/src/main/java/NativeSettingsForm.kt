@@ -179,7 +179,8 @@ internal class NativeSettingsForm(context:Context,private val catalog:NativeCata
             }
             if(query.isNotEmpty()){
                 val source=listOf(label,category,catalog.help(key))
-                val searchable=if(NativeLanguage.get()=="en") source+key+source.map{catalog.text(it,"en")} else source+key
+                val lang=NativeLanguage.get()
+                val searchable=if(lang=="en"||lang=="ru") source+key+source.map{catalog.text(it,lang)} else source+key
                 if(searchable.none{it.lowercase(java.util.Locale.ROOT).contains(rawQuery)||searchKey(it).contains(query)})continue
             }
             val targetGroups=if(!compact&&query.isEmpty()&&key in advancedFields)advancedGroups else groups

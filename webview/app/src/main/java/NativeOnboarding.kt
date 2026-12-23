@@ -90,7 +90,7 @@ internal fun NativeOnboardingDialog(
 
     fun tr(text: String) = NativeCatalog.get(context).text(text, language)
 
-    val languages = listOf("auto" to "跟隨系統", "zh-Hant" to "繁體中文", "zh-Hans" to "简体中文", "en" to "English")
+    val languages = listOf("auto" to "跟隨系統", "zh-Hant" to "繁體中文", "zh-Hans" to "简体中文", "en" to "English", "ru" to "Русский")
     var preference by remember { mutableStateOf("auto") }
     var step by remember { mutableIntStateOf(0) }
     var useRemote by remember { mutableStateOf(false) }
