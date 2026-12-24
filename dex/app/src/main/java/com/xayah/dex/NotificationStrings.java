@@ -145,7 +145,7 @@ final class NotificationStrings {
             case "遠端連線檢查未通過，請執行進階網路診斷": return "Проверка подключения к серверу не пройдена; запустите расширенную диагностику сети";
             case "還原": return "Восстановление";
             case "開始備份": return "Начало бэкапа";
-            case "開始恢復": return "Начать восстановление";
+            case "開始恢復": return "Восстановить";
             default: return value;
         }
     }
